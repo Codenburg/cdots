@@ -1,7 +1,8 @@
 # Every machine. Package names here must be the same on pacman, dnf and apt.
 
-# Native packages, installed with the distro's package manager.
-packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+# Native packages, installed with the distro's package manager. curl and unzip
+# come first: the scripts download with curl and the fnm installer needs unzip.
+packages = ["curl", "unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
 
 # Flathub app IDs, installed per user.
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]

@@ -9,7 +9,8 @@ cdots is a single Go binary. This repo also holds the config and the dotfiles.
 
 ## Quick start
 
-Fresh machine:
+Fresh machine (cloning needs `git`; on a fresh Mint run `sudo apt install git`
+first):
 
 ```sh
 git clone https://github.com/Codenburg/cdots.git && sh cdots/bootstrap.sh
@@ -24,7 +25,8 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 `bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
 it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` inside
 that checkout and runs `./cdots apply`. Arguments are passed on:
-`sh bootstrap.sh --dry-run` only prints the plan.
+`sh bootstrap.sh --dry-run` makes cdots only print the plan, but bootstrap
+itself still installs missing `git`/`go`, clones and builds first.
 
 Already set up: the binary is `./cdots` in the checkout (not on PATH), so run it
 from there (rebuild with `go build -o cdots .` after pulling):
@@ -69,7 +71,7 @@ bootstrap.sh                   fresh-machine entry point
 
 ```toml
 # config/base.toml (complete): same package name on pacman, dnf and apt
-packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+packages = ["curl", "unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
 scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]
 
@@ -126,8 +128,10 @@ A file already at the target is moved to
 
 ## What `cdots apply` does
 
-- Runs as your normal user. `sudo` is used only for `pacman`, `dnf` and
-  `apt-get`, always with their non-interactive flags. `paru` runs as you.
+- Runs as your normal user. `sudo` is used for `pacman`, `dnf` and `apt-get`,
+  always with their non-interactive flags, and inside distro scripts for
+  package-manager setup (Brave's official apt keyring/sources on Mint and dnf
+  repo on Fedora; Etcher's `.rpm`/`.deb` install). `paru` runs as you.
 - Flatpaks are installed per user (`flatpak install --user`), no sudo.
 - A failed step prints an error and the run continues. Failures are listed at
   the end and the exit code is non-zero.

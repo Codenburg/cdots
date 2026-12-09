@@ -3,7 +3,8 @@
 # cdots and run `cdots apply` with the given arguments.
 #
 #   sh bootstrap.sh              # set up this machine
-#   sh bootstrap.sh --dry-run    # only print the plan
+#   sh bootstrap.sh --dry-run    # print the plan (bootstrap itself still
+#                                # installs missing git/go, clones and builds)
 set -eu
 
 . /etc/os-release
