@@ -12,7 +12,6 @@ installed() {
 
 install() {
   local bin="$HOME/.local/share/fnm/aliases/default/bin"
-  export FNM_DIR="$HOME/.local/share/fnm"
   [ -d "$bin" ] && [ -x "$bin/npm" ] || { echo "codegraph: Node.js via fnm is not installed" >&2; return 1; }
   PATH="$bin:$PATH" npm install -g @colbymchenry/codegraph
 }

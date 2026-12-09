@@ -168,7 +168,7 @@ func (r *runner) run(steps []Step) []string {
 		if needsSudo(s) {
 			if !r.sudoChecked {
 				r.sudoChecked = true
-				if r.auth() != nil {
+				if err := r.auth(); err != nil {
 					r.sudoFailed = true
 					var skipped []string
 					for _, rest := range steps[i:] {
@@ -176,7 +176,7 @@ func (r *runner) run(steps []Step) []string {
 							skipped = append(skipped, strconv.Quote(rest.Name))
 						}
 					}
-					fmt.Fprintf(r.stderr, "cdots: sudo authentication failed; skipped: %s\n", strings.Join(skipped, ", "))
+					fmt.Fprintf(r.stderr, "cdots: sudo authentication failed (%v); skipped: %s\n", err, strings.Join(skipped, ", "))
 				}
 			}
 			if r.sudoFailed {

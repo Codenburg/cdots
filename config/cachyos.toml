@@ -2,6 +2,7 @@
 
 # Native packages from the pacman sync repos.
 packages = [
+  "curl",
   "paru",
   "github-cli",
   "go",

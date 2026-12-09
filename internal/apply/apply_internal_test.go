@@ -84,11 +84,11 @@ func TestRunner(t *testing.T) {
 		{
 			name:       "auth failure: sudo steps skipped without retry, the rest still run",
 			steps:      []Step{link, pacman, aur, apt, flat, script},
-			fake:       fakeRun{authErr: errors.New("exit status 1")},
+			fake:       fakeRun{authErr: errors.New(`sudo: exec: "sudo": executable file not found in $PATH`)},
 			wantAuths:  1,
 			wantRan:    []string{"link ~/.x", "aur herdr-bin", "flatpak org.telegram.desktop", "script fnm"},
 			wantFailed: []string{"pacman git go", "apt gh"},
-			wantStderr: "cdots: sudo authentication failed; skipped: \"pacman git go\", \"apt gh\"\n",
+			wantStderr: "cdots: sudo authentication failed (sudo: exec: \"sudo\": executable file not found in $PATH); skipped: \"pacman git go\", \"apt gh\"\n",
 		},
 		{
 			name:       "non-auth batch failure is still retried name by name, sudo not re-checked",
