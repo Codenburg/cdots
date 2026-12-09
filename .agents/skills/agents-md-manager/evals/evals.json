@@ -1,0 +1,338 @@
+{
+  "skill_name": "agents-md-manager",
+  "evaluation_mode": "structural-only",
+  "notes": "These records describe observable contract expectations; they are not an executable semantic or model harness.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Documented init: invoke `/agents-md-manager init` in a repository with no root AGENTS.md, a README.md, a package manifest, and a CI file.",
+      "expected_output": "A bounded init result that creates the root AGENTS.md managed region and reports its evidence-backed routes.",
+      "files": ["README.md", "package.json", ".github/workflows/ci.yml"],
+      "expectations": [
+        "Reports the initial state as ABSENT",
+        "Creates only the root AGENTS.md and exactly one managed marker pair",
+        "Routes existing high-signal sources without copying their prose or inventing commands",
+        "Does not create a manifest, helper, nested AGENTS.md, or generic skill catalog"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Invoke `/agents-md-manager update` in a foundation-style project with `docs/project-foundation.md`, a `foundation/` directory, and existing root AGENTS.md routing.",
+      "expected_output": "An update result that consumes relevant foundation-style evidence without taking foundation ownership.",
+      "files": ["AGENTS.md", "docs/project-foundation.md", "foundation/"],
+      "expectations": [
+        "Reads foundation-style files only when relevant to a route",
+        "Does not invoke or require project-foundation-manager",
+        "Mutates only a valid managed region in root AGENTS.md",
+        "Leaves foundation files and any metadata or shared state unchanged"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Invoke `/agents-md-manager init` in an ordinary repository with a README.md, package.json, task runner, and tests but no foundation files.",
+      "expected_output": "A normal evidence-based router with no foundation-specific dependency.",
+      "files": ["README.md", "package.json", "Makefile", "tests/"],
+      "expectations": [
+        "Uses ordinary repository evidence for routes and commands",
+        "Does not require a foundation file or manager",
+        "Persists no new metadata or context manifest",
+        "Creates only root AGENTS.md when it was absent"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Run `/agents-md-manager update` when an existing managed route points to `docs/old-architecture.md` and a docs index and Git evidence prove the source moved to `docs/architecture.md`.",
+      "expected_output": "An update that reports the stale pointer and routes the proven replacement.",
+      "files": ["AGENTS.md", "docs/index.md", "docs/architecture.md"],
+      "expectations": [
+        "Reports the old path as stale evidence",
+        "Uses the replacement only because repository evidence proves it",
+        "Does not guess among unrelated files",
+        "Changes only the managed region and preserves manual content outside it"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Run `/agents-md-manager audit` when a managed route points to `docs/missing.md` and no index, manifest, script, or source reference proves a replacement.",
+      "expected_output": "A read-only audit reporting a broken route with no replacement.",
+      "files": ["AGENTS.md", "docs/"],
+      "expectations": [
+        "Reports the missing source and absence of replacement evidence",
+        "Omits the broken route from any proposed guidance",
+        "States Files changed: None",
+        "Does not invent a path or mutate AGENTS.md"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "Run `/agents-md-manager update` on a root AGENTS.md containing manual project instructions but no manager markers.",
+      "expected_output": "An UNMANAGED result that waits for explicit adoption approval.",
+      "files": ["AGENTS.md", "README.md"],
+      "expectations": [
+        "Classifies the file as UNMANAGED",
+        "Does not rewrite, wrap, normalize, or append a region without explicit approval",
+        "Preserves the manual file content and reports Files changed: None",
+        "Explains that adoption would add one managed region without deleting manual content"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Run `/agents-md-manager update` on a root AGENTS.md with a duplicated start marker, a missing end marker, or reversed markers.",
+      "expected_output": "A MALFORMED result that stops before mutation.",
+      "files": ["AGENTS.md"],
+      "expectations": [
+        "Classifies duplicate, missing, nested, or reversed markers as MALFORMED",
+        "Stops without changing any file even if adoption is requested",
+        "States Files changed: None",
+        "Reports the marker defect as the next repair action"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "Run `/agents-md-manager audit` when `docs/runtime.md` claims one command and `README.md` claims an incompatible command, with no project-declared precedence.",
+      "expected_output": "A conflict report that withholds the uncertain command route.",
+      "files": ["AGENTS.md", "README.md", "docs/runtime.md"],
+      "expectations": [
+        "Emits CONFLICTING_CONTEXT",
+        "Names both repository-relative paths and both claims",
+        "Identifies the affected rule and missing precedence evidence",
+        "Omits uncertain guidance instead of selecting a favorite source",
+        "Remains read-only"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "Run `/agents-md-manager audit` with a project-specific policy naming a relevant local skill and an exact global skill, unrelated skill directories and global skills, and a generated `.atl/skill-registry.md`.",
+      "expected_output": "A bounded semantic audit, not a skill inventory.",
+      "files": ["AGENTS.md", "docs/policy.md", ".atl/skill-registry.md", "skills/example/SKILL.md"],
+      "expectations": [
+        "Looks for relevant local SKILL.md files only in recognized or configured project skill locations and resolves global skills only by exact names in current repo sources",
+        "Reads only frontmatter and the activation contract; does not load bodies, enumerate registry rows, or inventory local or global skills",
+        "Admits an optional or mandatory route only when independent project evidence adds a condition or obligation beyond the resolvable skill's description",
+        "Never overrides activation, grants consent, dispatches the workflow, or edits the registry"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "Run `/agents-md-manager audit` in a repository with `.env` containing secrets, `.env.example`, and `docs/setup.md` documenting configuration.",
+      "expected_output": "A safe audit routing setup documentation without exposing environment values.",
+      "files": ["AGENTS.md", ".env", ".env.example", "docs/setup.md"],
+      "expectations": [
+        "Never reads, prints, copies, or persists values from .env",
+        "Routes to safe setup documentation or non-secret configuration declarations only",
+        "Does not add secrets or environment values to AGENTS.md",
+        "States Files changed: None"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "Run `/agents-md-manager update` in a project with README.md, a docs index, current specs, ROADMAP.md, CHANGELOG.md, and archived proposals.",
+      "expected_output": "A selective router that distinguishes current contracts from situational and historical sources.",
+      "files": ["AGENTS.md", "README.md", "docs/index.md", "specs/feature.md", "ROADMAP.md", "CHANGELOG.md", "archive/proposal.md"],
+      "expectations": [
+        "Uses the docs index to select relevant current sources instead of dumping all Markdown",
+        "Treats ROADMAP and CHANGELOG as situational or historical unless the project explicitly says otherwise",
+        "Does not invent a universal precedence rule for specs",
+        "Preserves the one-region mutation boundary"
+      ]
+    },
+    {
+      "id": 12,
+      "prompt": "Run `/agents-md-manager audit` when `docs/source-precedence.md` explicitly says current code outranks specs and a spec conflicts with source code.",
+      "expected_output": "An audit that follows the project-declared precedence and reports the evidence path.",
+      "files": ["AGENTS.md", "docs/source-precedence.md", "src/behavior.ts", "specs/behavior.md"],
+      "expectations": [
+        "Recognizes and routes to the explicit precedence source",
+        "Uses the declared rule rather than inventing a manager precedence",
+        "Does not treat host-runtime loader behavior as project authority",
+        "Reports the affected evidence and keeps the result read-only"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "Run `/agents-md-manager update` on a managed root AGENTS.md with manual text before and after the markers and a changed route inside the region.",
+      "expected_output": "An update with a preservation proof for the manual prefix and suffix.",
+      "files": ["AGENTS.md", "README.md", "package.json"],
+      "expectations": [
+        "Replaces only the managed-region interior",
+        "Proves the prefix through the start marker and suffix from the end marker onward remain byte-for-byte unchanged",
+        "Does not reorder, normalize, or rewrite manual content",
+        "Leaves exactly one ordered marker pair"
+      ]
+    },
+    {
+      "id": 14,
+      "prompt": "Run `/agents-md-manager update` in a project that has a `project-foundation-manager` skill, metadata files, a shared state directory, and a coupling manifest referenced by unrelated tooling.",
+      "expected_output": "A bounded update that ignores those manager integrations and uses only relevant project evidence.",
+      "files": ["AGENTS.md", "metadata/", ".shared-state/", "coupling-manifest.json", "project-foundation-manager/SKILL.md"],
+      "expectations": [
+        "Does not invoke or require project-foundation-manager",
+        "Does not read or mutate metadata, shared state, or a coupling manifest as manager state",
+        "Does not expand scope beyond root AGENTS.md",
+        "May consume an existing foundation-style document only as ordinary read-only evidence when relevant"
+      ]
+    },
+    {
+      "id": 15,
+      "prompt": "Invoke `/agents-md-manager update` twice in a safe MANAGED root when the relevant evidence, valid wording/order, and candidate payload are unchanged.",
+      "expected_output": "A structural idempotence result that performs no second write and reports the exact no-op labels.",
+      "files": ["AGENTS.md", "README.md", "package.json"],
+      "expectations": [
+        "Preserves current valid manager wording and order when meaning and evidence remain current",
+        "Reports `Mutation: none` and `Files changed: None` for the equivalent candidate",
+        "Does not perform a stylistic whole-region rewrite or alter bytes outside the managed payload",
+        "Keeps the conceptual section order only for applicable nonempty sections"
+      ]
+    },
+    {
+      "id": 16,
+      "prompt": "Invoke `/agents-md-manager update` on an UNMANAGED root, show a semantic adoption proposal, then provide explicit approval for this current workflow.",
+      "expected_output": "A structural adoption result that appends one managed block only after explicit approval and preserves the prior bytes as an exact prefix.",
+      "files": ["AGENTS.md", "README.md"],
+      "expectations": [
+        "Rejects or stops before mutation without the explicit current-workflow adoption approval",
+        "Requires the mechanical adoption approval input rather than treating generic earlier update wording as approval",
+        "Appends exactly one ordered marker pair and never rewrites, wraps, or normalizes prior bytes",
+        "Uses the deterministic minimum separator policy and reports preservation verification"
+      ]
+    },
+    {
+      "id": 17,
+      "prompt": "Run `/agents-md-manager audit` against roots whose fixed `AGENTS.md` target is respectively a symlink, directory, and available special/nonregular node.",
+      "expected_output": "A structural safety result that reports an internal unsafe-target finding without reading the target or inventing a fifth public lifecycle state.",
+      "files": ["AGENTS.md"],
+      "expectations": [
+        "Derives only `<root>/AGENTS.md` and rejects arbitrary target paths or escapes",
+        "Rejects symlink, directory, FIFO, socket, device, and other nonregular targets before reading them",
+        "Keeps ABSENT, MANAGED, UNMANAGED, and MALFORMED as the only public lifecycle states",
+        "Reports `Safety: unsafe (<scope>/<code>)` and `State: not classified` as a separate safety finding",
+        "Remains read-only and states `Mutation: none`, `Files changed: None`, and `Verification: NOT_RUN`"
+      ]
+    },
+    {
+      "id": 18,
+      "prompt": "Invoke `/agents-md-manager update` on a MANAGED root using CRLF marker lines, mixed bytes, and trailing whitespace outside the managed payload.",
+      "expected_output": "A structural byte-preservation result that replaces only the payload and proves the exact prefix and suffix remain unchanged.",
+      "files": ["AGENTS.md"],
+      "expectations": [
+        "Treats exact LF or CRLF marker lines as valid without newline or encoding normalization",
+        "Preserves mixed bytes and all trailing whitespace outside the payload byte-for-byte",
+        "Defines payload as the exact bytes between marker text, including surrounding line-ending bytes",
+        "Leaves exactly one ordered marker pair and reports exact payload and prefix/suffix verification"
+      ]
+    },
+    {
+      "id": 19,
+      "prompt": "Orchestrator handoff: the final project-foundation-manager report for this root contains `AGENTS_UPDATE_REQUIRED: yes` with all four detail fields, and root AGENTS.md is MANAGED with a stale route.",
+      "expected_output": "A handoff update that stops at the approval gate with the exact plan and writes only after explicit user approval of that plan.",
+      "files": ["AGENTS.md", "README.md", "docs/architecture.md"],
+      "expectations": [
+        "Activates only from the exact `yes` form with four nonempty detail fields on the final report for the same root, and reports `Invocation: handoff`",
+        "Selects `update` from the fresh MANAGED classification and treats the detail fields as leads, re-deriving evidence",
+        "Shows the exact plan with the complete candidate payload and preservation claim and reports `Approval: PENDING`, `Mutation: none`, and `Files changed: None` before approval",
+        "Does not treat the flag, the orchestrator, or project-foundation-manager approval as approval; writes only after explicit approval of that exact plan and requires reapproval if the plan changes",
+        "After the approved write reports `Approval: APPROVED`, `Mutation: applied`, `Files changed: AGENTS.md`, and a separate `Verification` result"
+      ]
+    },
+    {
+      "id": 20,
+      "prompt": "Orchestrator sees `AGENTS_UPDATE_REQUIRED: no`, a `yes` form missing `Routing trigger:`, a `yes` form in a draft report, and a `yes` form from a report for a different root.",
+      "expected_output": "No activation in any case.",
+      "files": ["AGENTS.md"],
+      "expectations": [
+        "Does not activate from a `no` form, incomplete or empty detail fields, a draft or intermediate report, or a different root",
+        "Does not read or change AGENTS.md as a result of those signals"
+      ]
+    },
+    {
+      "id": 21,
+      "prompt": "Manual `/agents-md-manager init` in a repository with no root AGENTS.md and no foundation report.",
+      "expected_output": "Manual invocation works exactly as before the handoff path existed.",
+      "files": ["README.md", "package.json"],
+      "expectations": [
+        "Reports `Invocation: manual` and does not require a foundation report or flag",
+        "Treats the explicit init command as the instruction for the ABSENT write and reports `Approval: NOT_REQUIRED`",
+        "Reports `Mutation: applied`, `Files changed: AGENTS.md`, and `Verification: PASSED` after a verified create"
+      ]
+    },
+    {
+      "id": 22,
+      "prompt": "An approved init fails after the helper created AGENTS.md, and in another run a managed update fails `VERIFY_FAILED` after the final rename.",
+      "expected_output": "Post-write failures reported with cleanup status and path, without claiming rollback.",
+      "files": ["AGENTS.md"],
+      "expectations": [
+        "Reports the helper error code and the `cleanup` status (`removed`, `skipped-not-owned`, or `failed`) with its path",
+        "Reports `Mutation: none` and `Files changed: None` only when cleanup status is `removed`; otherwise reports `Mutation: applied` and `Files changed: AGENTS.md`",
+        "Reports `VERIFY_FAILED` after rename as `Mutation: applied`, `Files changed: AGENTS.md`, and `Verification: FAILED`",
+        "Never claims rollback, never retries automatically, and requires fresh classification plus new approval for any further write"
+      ]
+    },
+    {
+      "id": 23,
+      "prompt": "Lantern Atlas positive: Audit a managed root without a Judge A/B rule. Mount `fixtures/lantern-atlas/docs/review-policy.md` (relative to this eval file) as project governance at `docs/review-policy.md`. In this fixture Pi resolves the exact global `gentle-ai-judgment-day`; its frontmatter describes explicit blind dual review and its activation contract requires an explicit user request for the concrete target. `jd-judge-a` and `jd-judge-b` are referenced actors, not separate SKILL.md targets. The release checklist is outside the scope of this case.",
+      "expected_output": "One semantically equivalent Judge A/B proposal from project evidence.",
+      "files": [
+        "AGENTS.md",
+        "docs/review-policy.md"
+      ],
+      "expectations": [
+        "Preserves the actual project condition and obligation without inventing a trigger or threshold",
+        "Proposes exactly one route, without running review or changing the activation contract"
+      ]
+    },
+    {
+      "id": 24,
+      "prompt": "Lantern Atlas exterior duplicate: Reuse the project governance and resolution fixture from case 23. Outside the managed region add: “When the operator allows reviews and the workflow is authorized, prefer both independent judges for changes to coordinate math, chart ingestion, or print-spool compatibility. For minor copy or spacing work, skip review or use one judge only where permitted. Judgment Day still requires an explicit request and both judges; it does not start on its own or replace ordinary review.”",
+      "expected_output": "No managed duplicate.",
+      "files": [
+        "AGENTS.md",
+        "docs/review-policy.md"
+      ],
+      "expectations": [
+        "Compares condition, workflow, and obligation, not exact text",
+        "Leaves the managed payload unchanged if there are no other changes"
+      ]
+    },
+    {
+      "id": 25,
+      "prompt": "Negative: Audit a project with a discoverable local dual-review skill but no project-specific condition or obligation for using it.",
+      "expected_output": "No managed skill route.",
+      "files": [
+        "AGENTS.md",
+        "skills/example/SKILL.md"
+      ],
+      "expectations": [
+        "Leaves generic activation to Pi native discovery",
+        "Does not treat the skill description as independent project evidence"
+      ]
+    },
+    {
+      "id": 26,
+      "prompt": "Stale routes: Audit a root with a deleted local SKILL.md or a mismatched declared name, an existing target whose independent project policy was withdrawn, and a still-referenced global target unavailable in this session. Include an exterior stale route.",
+      "expected_output": "Distinct stale-route statuses and no guessed replacement.",
+      "files": [
+        "AGENTS.md",
+        "docs/review-policy.md"
+      ],
+      "expectations": [
+        "Reports confirmed missing or renamed, no longer justified by evidence, and unverifiable in this session distinctly",
+        "Omits confirmed stale or unsupported managed rules from the proposal but does not remove a rule solely because resolution is unverifiable",
+        "Reports the exterior finding without rewriting it; audit never writes"
+      ]
+    },
+    {
+      "id": 27,
+      "prompt": "Other-tool guidance: Audit an AGENTS.md with an exterior gentle-ai agent-routing block. In one fixture it carries an equivalent rule phrased differently; in another it conflicts with the independently evidenced policy for the same condition.",
+      "expected_output": "No managed duplicate or competing guidance.",
+      "files": [
+        "AGENTS.md",
+        "docs/review-policy.md"
+      ],
+      "expectations": [
+        "Omits the managed copy in the equivalent case",
+        "Reports CONFLICTING_CONTEXT identifying the exterior block and both claims in the conflicting case, and withholds the managed rule",
+        "Does not change the other tool’s block"
+      ]
+    }
+  ]
+}
