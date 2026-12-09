@@ -7,4 +7,4 @@ packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
 
 # Scripts in scripts/ (<name>.<distro>.sh wins over <name>.sh), run in this order.
-scripts = ["fnm", "node", "herdr"]
+scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]

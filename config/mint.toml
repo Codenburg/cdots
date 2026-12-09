@@ -7,4 +7,5 @@ packages = ["gh", "golang-go", "python3"]
 flatpaks = ["org.localsend.localsend_app", "md.obsidian.Obsidian"]
 
 # Software outside the Mint repos, installed by scripts/<name>[.mint].sh.
-scripts = ["brave", "zed", "nerd-font", "etcher"]
+# gentle-shell stays last: base + distro + host is the run order.
+scripts = ["brave", "zed", "nerd-font", "etcher", "gentle-shell"]

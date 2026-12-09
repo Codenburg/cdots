@@ -15,3 +15,7 @@ packages = [
 
 # AUR packages, installed with paru. This key exists only for CachyOS.
 aur = ["balena-etcher"]
+
+# Scripts after the base ones. gentle-shell stays last: base + distro + host
+# is the run order.
+scripts = ["gentle-shell"]
