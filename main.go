@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/plan"
+	"github.com/Codenburg/cdots/internal/probe"
 	"github.com/Codenburg/cdots/internal/system"
 )
 
@@ -20,8 +22,10 @@ Usage:
   cdots info [--dir DIR]
         Show the detected distro, host, profile, repo dir and merged lists.
   cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--dir DIR]
-        Install what is missing and link dotfiles. --dry-run shows the plan
-        (ok / install / link per item); --distro only works with --dry-run.
+        Install what is missing and link dotfiles. --dry-run prints the plan
+        (ok / install per item) and changes nothing. --distro only works with
+        --dry-run: it previews another distro's plan from this machine,
+        probes nothing and shows every item as install.
 
 --dir defaults to the executable's directory when it holds config/base.toml,
 else the current directory.
@@ -45,7 +49,7 @@ func run(args []string, stdout io.Writer) error {
 	case "info":
 		return runInfo(args[1:], stdout)
 	case "apply":
-		return errors.New("apply is not implemented yet")
+		return runApply(args[1:], stdout)
 	default:
 		return fmt.Errorf("unknown command %q (run 'cdots help')", args[0])
 	}
@@ -66,7 +70,7 @@ func runInfo(args []string, stdout io.Writer) error {
 		return fmt.Errorf("info: unexpected argument %q", fs.Arg(0))
 	}
 
-	cfg, err := loadConfig(*dirFlag)
+	cfg, _, err := loadConfig(*dirFlag, "")
 	if err != nil {
 		return err
 	}
@@ -86,29 +90,79 @@ func runInfo(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// loadConfig finds the repo dir, detects distro and host, and loads the merged config.
-func loadConfig(flagDir string) (*config.Config, error) {
+func runApply(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	dryRun := fs.Bool("dry-run", false, "print the plan")
+	distroFlag := fs.String("distro", "", "preview distro")
+	dirFlag := fs.String("dir", "", "repo dir")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stdout, usage)
+			return nil
+		}
+		return fmt.Errorf("apply: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("apply: unexpected argument %q", fs.Arg(0))
+	}
+	if *distroFlag != "" && !*dryRun {
+		return errors.New("apply: --distro only works with --dry-run (it previews another distro's plan)")
+	}
+	switch *distroFlag {
+	case "", "cachyos", "fedora", "mint":
+	default:
+		return fmt.Errorf("apply: unsupported --distro %q (supported: cachyos, fedora, mint)", *distroFlag)
+	}
+	if !*dryRun {
+		return errors.New("apply is not implemented yet")
+	}
+
+	cfg, detected, err := loadConfig(*dirFlag, *distroFlag)
+	if err != nil {
+		return err
+	}
+	var facts *plan.Facts // nil previews another distro: nothing is probed
+	if cfg.Distro == detected {
+		if facts, err = probe.Run(cfg); err != nil {
+			return err
+		}
+	}
+	p, err := plan.Build(cfg, facts)
+	if err != nil {
+		return err
+	}
+	return plan.Render(stdout, p)
+}
+
+// loadConfig finds the repo dir, detects distro and host, and loads the merged
+// config for distro (the detected one when empty). It also returns the detected distro.
+func loadConfig(flagDir, distro string) (*config.Config, string, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "" // fall back to the current directory
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return nil, fmt.Errorf("current directory: %w", err)
+		return nil, "", fmt.Errorf("current directory: %w", err)
 	}
 	dir, err := config.FindDir(flagDir, exe, cwd)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	distro, err := system.DetectDistro()
+	detected, err := system.DetectDistro()
 	if err != nil {
-		return nil, err
+		return nil, "", err
+	}
+	if distro == "" {
+		distro = detected
 	}
 	host, err := system.Hostname()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return config.Load(dir, distro, host)
+	cfg, err := config.Load(dir, distro, host)
+	return cfg, detected, err
 }
 
 func printList(w io.Writer, name string, items []string) {

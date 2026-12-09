@@ -1,0 +1,119 @@
+// Package plan builds and renders what cdots apply would do, from the merged
+// config and what a probe observed on the machine. It runs no commands.
+package plan
+
+import (
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/Codenburg/cdots/internal/config"
+)
+
+// Item statuses.
+const (
+	StatusOK      = "ok"
+	StatusInstall = "install"
+)
+
+// Item is one thing cdots manages. Kind is the native manager name
+// (pacman, dnf, apt), "aur", "remote", "flatpak" or "script".
+type Item struct {
+	Kind   string
+	Name   string
+	Status string
+}
+
+// Facts is what a probe observed on this machine.
+type Facts struct {
+	NativeManager bool            // the distro's package query tool is present
+	Native        map[string]bool // installed native and AUR package names
+	Flatpak       bool            // the flatpak binary is present
+	Flathub       bool            // the flathub user remote exists
+	Flatpaks      map[string]bool // installed Flatpak app IDs (user or system)
+	Scripts       map[string]bool // script names whose installed() succeeded
+}
+
+// Plan is the ordered list of items for one distro and host.
+type Plan struct {
+	Distro  string
+	Host    string
+	Profile string // host profile name, or "none"
+	Preview bool   // built without facts: nothing was probed
+	Items   []Item
+}
+
+// managers maps each distro to its native package manager.
+var managers = map[string]string{
+	"cachyos": "pacman",
+	"fedora":  "dnf",
+	"mint":    "apt",
+}
+
+// Build returns the plan for cfg. A nil facts means preview: every item is install.
+// Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks, scripts.
+func Build(cfg *config.Config, facts *Facts) (Plan, error) {
+	manager, ok := managers[cfg.Distro]
+	if !ok {
+		return Plan{}, fmt.Errorf("unsupported distro %q (supported: cachyos, fedora, mint)", cfg.Distro)
+	}
+	p := Plan{Distro: cfg.Distro, Host: cfg.Host, Profile: "none", Preview: facts == nil}
+	if cfg.Profile != "" {
+		p.Profile = strings.TrimSuffix(filepath.Base(cfg.Profile), ".toml")
+	}
+	if facts == nil {
+		facts = &Facts{}
+	}
+
+	add := func(kind, name string, ok bool) {
+		status := StatusInstall
+		if ok {
+			status = StatusOK
+		}
+		p.Items = append(p.Items, Item{Kind: kind, Name: name, Status: status})
+	}
+	for _, name := range cfg.Packages {
+		add(manager, name, facts.NativeManager && facts.Native[name])
+	}
+	if cfg.Distro == "cachyos" {
+		for _, name := range cfg.AUR {
+			add("aur", name, facts.NativeManager && facts.Native[name])
+		}
+	}
+	if len(cfg.Flatpaks) > 0 {
+		add("remote", "flathub", facts.Flatpak && facts.Flathub)
+	}
+	for _, id := range cfg.Flatpaks {
+		add("flatpak", id, facts.Flatpak && facts.Flatpaks[id])
+	}
+	for _, s := range cfg.Scripts {
+		add("script", s.Name, facts.Scripts[s.Name])
+	}
+	return p, nil
+}
+
+// Render writes a header, one aligned "<kind>  <status>  <name>" line per item
+// and a summary of ok and to-install counts.
+func Render(w io.Writer, p Plan) error {
+	var b strings.Builder
+	distro := p.Distro
+	if p.Preview {
+		distro += " (preview: not this machine's distro, nothing probed, every item shown as install)"
+	}
+	fmt.Fprintf(&b, "distro:   %s\nhost:     %s\nprofile:  %s\n\n", distro, p.Host, p.Profile)
+
+	kindWidth, statusWidth := 0, 0
+	for _, it := range p.Items {
+		kindWidth = max(kindWidth, len(it.Kind))
+		statusWidth = max(statusWidth, len(it.Status))
+	}
+	counts := map[string]int{}
+	for _, it := range p.Items {
+		fmt.Fprintf(&b, "%-*s  %-*s  %s\n", kindWidth, it.Kind, statusWidth, it.Status, it.Name)
+		counts[it.Status]++
+	}
+	fmt.Fprintf(&b, "\n%d ok, %d to install\n", counts[StatusOK], counts[StatusInstall])
+	_, err := io.WriteString(w, b.String())
+	return err
+}
