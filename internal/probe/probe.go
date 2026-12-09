@@ -70,7 +70,7 @@ func queryArgv(tool string, names []string) []string {
 	case "rpm":
 		argv = []string{"rpm", "-q", "--queryformat", "%{NAME}\n"}
 	default: // dpkg-query
-		argv = []string{"dpkg-query", "-W", "--showformat=${Package}\t${Status}\n"}
+		argv = []string{"dpkg-query", "-W", "--showformat=${Package}\t${db:Status-Status}\n"}
 	}
 	return append(argv, names...)
 }
@@ -128,14 +128,17 @@ func parsePacman(stdout, stderr string, code int, names []string) (map[string]bo
 
 // parseRPM reads rpm -q --queryformat '%{NAME}\n': installed names print
 // themselves, each missing one prints "package X is not installed", and the
-// exit code is the number of missing names. Any other stderr line (e.g. an
-// rpmdb error) means the query failed.
+// exit code is the number of missing names. Warning lines are ignored; any
+// other stderr line (e.g. an rpmdb error) means the query failed.
 func parseRPM(stdout, stderr string, code int, names []string) (map[string]bool, error) {
 	isMissing := func(line string) bool {
 		return strings.HasPrefix(line, "package ") && strings.HasSuffix(line, " is not installed")
 	}
 	missing := 0
 	for _, line := range lines(stderr) {
+		if isWarning(line) {
+			continue
+		}
 		if !isMissing(line) {
 			return nil, queryError("rpm -q", code, stderr)
 		}
@@ -155,26 +158,42 @@ func parseRPM(stdout, stderr string, code int, names []string) (map[string]bool,
 	return set, nil
 }
 
-// parseDpkg reads dpkg-query -W --showformat='${Package}\t${Status}\n': known
-// packages print a line, unknown ones print "dpkg-query: no packages found
-// matching X" on stderr and the exit code is 1. Anything else is a failure.
+// parseDpkg reads dpkg-query -W --showformat='${Package}\t${db:Status-Status}\n':
+// known packages print a line whose status is exactly "installed" when
+// installed (held ones too), unknown ones print "dpkg-query: no packages found
+// matching X" on stderr and the exit code is 1. Warnings are ignored: lines
+// starting with "warning:", optionally after a "dpkg-query: " or "dpkg: "
+// prefix, plus the indented lines right after them (dpkg's parse warnings
+// span two lines). Anything else is a failure.
 func parseDpkg(stdout, stderr string, code int, names []string) (map[string]bool, error) {
 	if code != 0 && code != 1 {
 		return nil, queryError("dpkg-query", code, stderr)
 	}
+	inWarning := false
 	for _, line := range lines(stderr) {
-		if !strings.HasPrefix(line, "dpkg-query: no packages found matching ") {
+		if inWarning && (line[0] == ' ' || line[0] == '\t') {
+			continue // continuation of the warning above
+		}
+		msg := strings.TrimPrefix(strings.TrimPrefix(line, "dpkg-query: "), "dpkg: ")
+		inWarning = isWarning(msg)
+		if !inWarning && !strings.HasPrefix(line, "dpkg-query: no packages found matching ") {
 			return nil, queryError("dpkg-query", code, stderr)
 		}
 	}
 	set := map[string]bool{}
 	for _, line := range lines(stdout) {
 		name, status, _ := strings.Cut(line, "\t")
-		if status == "install ok installed" && slices.Contains(names, name) {
+		if status == "installed" && slices.Contains(names, name) {
 			set[name] = true
 		}
 	}
 	return set, nil
+}
+
+// isWarning reports a benign stderr line such as rpm's "warning: Found bdb
+// Packages database ...".
+func isWarning(line string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "warning:")
 }
 
 // lines returns the non-empty lines of s.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"strings"
 
 	"github.com/Codenburg/cdots/internal/config"
@@ -138,22 +139,74 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 // stderr. A failed step is reported on stderr and the run goes on; a failed
 // batch install with Retry steps is retried name by name instead. It returns
 // the names of the failed steps (for a retried batch, of the failed names).
+// Before the first step that uses sudo, it runs `sudo -v` once; if that fails,
+// every sudo step is skipped (and not retried) while the others still run.
 func Run(steps []Step, stdin io.Reader, stdout, stderr io.Writer) []string {
+	r := &runner{
+		auth: func() error {
+			_, err := runStep(Step{Commands: [][]string{{"sudo", "-v"}}}, stdin, stdout, stderr)
+			return err
+		},
+		step:   func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) },
+		stderr: stderr,
+	}
+	return r.run(steps)
+}
+
+// runner holds the run's decisions; auth and step do the actual work.
+type runner struct {
+	auth        func() error             // validates sudo credentials
+	step        func(Step) (bool, error) // like runStep
+	stderr      io.Writer
+	sudoChecked bool
+	sudoFailed  bool
+}
+
+func (r *runner) run(steps []Step) []string {
 	var failed []string
-	for _, s := range steps {
-		retry, err := runStep(s, stdin, stdout, stderr)
+	for i, s := range steps {
+		if needsSudo(s) {
+			if !r.sudoChecked {
+				r.sudoChecked = true
+				if r.auth() != nil {
+					r.sudoFailed = true
+					var skipped []string
+					for _, rest := range steps[i:] {
+						if needsSudo(rest) {
+							skipped = append(skipped, strconv.Quote(rest.Name))
+						}
+					}
+					fmt.Fprintf(r.stderr, "cdots: sudo authentication failed; skipped: %s\n", strings.Join(skipped, ", "))
+				}
+			}
+			if r.sudoFailed {
+				failed = append(failed, s.Name)
+				continue
+			}
+		}
+		retry, err := r.step(s)
 		if err == nil {
 			continue
 		}
 		if retry {
-			fmt.Fprintf(stderr, "cdots: step %q failed: %v; retrying each name on its own\n", s.Name, err)
-			failed = append(failed, Run(s.Retry, stdin, stdout, stderr)...)
+			fmt.Fprintf(r.stderr, "cdots: step %q failed: %v; retrying each name on its own\n", s.Name, err)
+			failed = append(failed, r.run(s.Retry)...)
 			continue
 		}
-		fmt.Fprintf(stderr, "cdots: step %q failed: %v\n", s.Name, err)
+		fmt.Fprintf(r.stderr, "cdots: step %q failed: %v\n", s.Name, err)
 		failed = append(failed, s.Name)
 	}
 	return failed
+}
+
+// needsSudo reports whether any of the step's commands runs through sudo.
+func needsSudo(s Step) bool {
+	for _, argv := range s.Commands {
+		if len(argv) > 0 && argv[0] == "sudo" {
+			return true
+		}
+	}
+	return false
 }
 
 // runStep runs one step. retry reports that the step's last command failed

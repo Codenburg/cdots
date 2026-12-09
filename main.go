@@ -155,6 +155,10 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if *dryRun {
 		return nil
 	}
+	// Only a --distro preview has nil facts, and that is always a dry run.
+	if facts == nil {
+		return errors.New("apply: nothing was probed on this machine; refusing to install")
+	}
 
 	steps, err := apply.Steps(p, cfg.Scripts, apply.Dotfiles{
 		Links:  links,

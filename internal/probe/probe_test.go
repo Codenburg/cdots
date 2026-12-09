@@ -46,7 +46,7 @@ func TestQueryArgv(t *testing.T) {
 	}{
 		{tool: "pacman", want: []string{"pacman", "-T", "git", "flashrom"}},
 		{tool: "rpm", want: []string{"rpm", "-q", "--queryformat", "%{NAME}\n", "git", "flashrom"}},
-		{tool: "dpkg-query", want: []string{"dpkg-query", "-W", "--showformat=${Package}\t${Status}\n", "git", "flashrom"}},
+		{tool: "dpkg-query", want: []string{"dpkg-query", "-W", "--showformat=${Package}\t${db:Status-Status}\n", "git", "flashrom"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool, func(t *testing.T) {
@@ -87,21 +87,52 @@ func TestParseRPM(t *testing.T) {
 			wantErr: "rpm -q: exit status 3: error: rpmdb: BDB0113 Thread/process 4242/140 failed: BDB1507 Thread died in Berkeley DB library\nerror: cannot open Packages database in /var/lib/rpm"},
 		{name: "non-zero exit without any 'not installed' line is an error", code: 1,
 			wantErr: "rpm -q: exit status 1"},
+		{name: "a warning on stderr is ignored",
+			stdout: "git\npackage flashrom is not installed\ngolang\n",
+			stderr: "warning: Found bdb Packages database while attempting sqlite backend: using bdb backend.\n", code: 1,
+			want: map[string]bool{"git": true, "golang": true}},
+		{name: "warning prefix is case-insensitive and may be indented", stdout: "git\nflashrom\ngolang\n",
+			stderr: "  Warning: something benign\n", code: 0,
+			want: map[string]bool{"git": true, "flashrom": true, "golang": true}},
+		{name: "a warning next to an error is still an error", stdout: "git\nflashrom\ngolang\n",
+			stderr: "warning: Found bdb Packages database\nerror: cannot open Packages database in /var/lib/rpm\n", code: 0,
+			wantErr: "rpm -q: exit status 0: warning: Found bdb Packages database\nerror: cannot open Packages database in /var/lib/rpm"},
 	})
 }
 
 func TestParseDpkg(t *testing.T) {
 	names := []string{"git", "golang-go", "flashrom"}
 	runParseCases(t, parseDpkg, names, []parseCase{
-		{name: "all installed", stdout: "git\tinstall ok installed\ngolang-go\tinstall ok installed\nflashrom\tinstall ok installed\n", code: 0,
+		// db:Status-Status prints "installed" for held packages too ("hold ok installed").
+		{name: "all installed", stdout: "git\tinstalled\ngolang-go\tinstalled\nflashrom\tinstalled\n", code: 0,
 			want: map[string]bool{"git": true, "golang-go": true, "flashrom": true}},
+		{name: "only exactly 'installed' counts", stdout: "git\tinstalled\ngolang-go\thalf-installed\nflashrom\tunpacked\n", code: 0,
+			want: map[string]bool{"git": true}},
 		{name: "unknown names on stderr, exit 1; known but removed is not installed",
-			stdout: "git\tinstall ok installed\nflashrom\tdeinstall ok config-files\n",
+			stdout: "git\tinstalled\nflashrom\tconfig-files\n",
 			stderr: "dpkg-query: no packages found matching golang-go\n", code: 1,
 			want: map[string]bool{"git": true}},
 		{name: "a real failure is an error", stderr: "dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4:\n duplicate value for 'Package' field\n", code: 2,
 			wantErr: "dpkg-query: exit status 2: dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4:\n duplicate value for 'Package' field"},
 		{name: "unexpected stderr with exit 1 is an error", stderr: "dpkg-query: error: cannot access archive\n", code: 1,
 			wantErr: "dpkg-query: exit status 1: dpkg-query: error: cannot access archive"},
+		{name: "a warning on stderr is ignored", stdout: "git\tinstalled\nflashrom\tinstalled\n",
+			stderr: "warning: parsing file '/var/lib/dpkg/status' near line 42 package 'foo': missing 'Maintainer' field\ndpkg-query: no packages found matching golang-go\n", code: 1,
+			want: map[string]bool{"git": true, "flashrom": true}},
+		{name: "warning prefix is case-insensitive and may be indented", stdout: "git\tinstalled\ngolang-go\tinstalled\nflashrom\tinstalled\n",
+			stderr: "  WARNING: something benign\n", code: 0,
+			want: map[string]bool{"git": true, "golang-go": true, "flashrom": true}},
+		{name: "dpkg's real two-line warning is ignored", stdout: "git\tinstalled\nflashrom\tinstalled\n",
+			stderr: "dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Maintainer' field\ndpkg-query: no packages found matching golang-go\n", code: 1,
+			want: map[string]bool{"git": true, "flashrom": true}},
+		{name: "a dpkg: warning prefix is ignored too", stdout: "git\tinstalled\ngolang-go\tinstalled\nflashrom\tinstalled\n",
+			stderr: "dpkg: warning: something benign\n", code: 0,
+			want: map[string]bool{"git": true, "golang-go": true, "flashrom": true}},
+		{name: "a warning followed by a real error is an error",
+			stderr: "dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Maintainer' field\ndpkg-query: error: cannot access archive\n", code: 1,
+			wantErr: "dpkg-query: exit status 1: dpkg-query: warning: parsing file '/var/lib/dpkg/status' near line 5 package 'foo':\n missing 'Maintainer' field\ndpkg-query: error: cannot access archive"},
+		{name: "an indented line after an error is an error",
+			stderr: "dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4:\n duplicate value for 'Package' field\n", code: 1,
+			wantErr: "dpkg-query: exit status 1: dpkg-query: error: parsing file '/var/lib/dpkg/status' near line 4:\n duplicate value for 'Package' field"},
 	})
 }
