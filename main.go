@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/probe"
@@ -22,7 +23,10 @@ Usage:
   cdots info [--dir DIR]
         Show the detected distro, host, profile, repo dir and merged lists.
   cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--dir DIR]
-        Install what is missing and link dotfiles. --dry-run prints the plan
+        Install what is missing and link dotfiles. Run it as your normal
+        user: it calls sudo only for the system package manager. A failed
+        step is reported, the rest still run, and the run exits 1 at the end.
+        --dry-run prints the plan
         (ok / install per item) and changes nothing. --distro only works with
         --dry-run: it previews another distro's plan from this machine,
         probes nothing and shows every item as install.
@@ -32,13 +36,13 @@ else the current directory.
 `
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "cdots: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdout io.Writer) error {
+func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("missing command\n\n" + usage)
 	}
@@ -49,7 +53,7 @@ func run(args []string, stdout io.Writer) error {
 	case "info":
 		return runInfo(args[1:], stdout)
 	case "apply":
-		return runApply(args[1:], stdout)
+		return runApply(args[1:], stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q (run 'cdots help')", args[0])
 	}
@@ -75,11 +79,7 @@ func runInfo(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	profile := "none"
-	if cfg.Profile != "" {
-		profile = rel(cfg.Dir, cfg.Profile)
-	}
-	fmt.Fprintf(stdout, "distro:   %s\nhost:     %s\nprofile:  %s\nrepo dir: %s\n", cfg.Distro, cfg.Host, profile, cfg.Dir)
+	fmt.Fprintf(stdout, "distro:   %s\nhost:     %s\nprofile:  %s\nrepo dir: %s\n", cfg.Distro, cfg.Host, profileName(cfg), cfg.Dir)
 	printList(stdout, "packages", cfg.Packages)
 	printList(stdout, "flatpaks", cfg.Flatpaks)
 	printList(stdout, "aur", cfg.AUR)
@@ -90,7 +90,7 @@ func runInfo(args []string, stdout io.Writer) error {
 	return nil
 }
 
-func runApply(args []string, stdout io.Writer) error {
+func runApply(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	dryRun := fs.Bool("dry-run", false, "print the plan")
@@ -114,8 +114,8 @@ func runApply(args []string, stdout io.Writer) error {
 	default:
 		return fmt.Errorf("apply: unsupported --distro %q (supported: cachyos, fedora, mint)", *distroFlag)
 	}
-	if !*dryRun {
-		return errors.New("apply is not implemented yet")
+	if !*dryRun && os.Geteuid() == 0 {
+		return errors.New("apply: do not run cdots as root; run it as your normal user (it calls sudo itself for the system package manager)")
 	}
 
 	cfg, detected, err := loadConfig(*dirFlag, *distroFlag)
@@ -132,7 +132,41 @@ func runApply(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return plan.Render(stdout, p)
+	p.Profile = profileName(cfg) // same as cdots info
+	if err := plan.Render(stdout, p); err != nil {
+		return err
+	}
+	if *dryRun {
+		return nil
+	}
+
+	steps, err := apply.Steps(p, cfg.Scripts)
+	if err != nil {
+		return err
+	}
+	if len(steps) == 0 {
+		fmt.Fprintln(stdout, "nothing to do")
+		return nil
+	}
+	fmt.Fprintln(stdout)
+	failed := apply.Run(steps, os.Stdin, stdout, stderr)
+	if len(failed) > 0 {
+		fmt.Fprintf(stderr, "\nfailed steps (%d of %d):\n", len(failed), len(steps))
+		for _, name := range failed {
+			fmt.Fprintf(stderr, "  %s\n", name)
+		}
+		return fmt.Errorf("apply: %d of %d steps failed", len(failed), len(steps))
+	}
+	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
+	return nil
+}
+
+// profileName shows the host profile file relative to the repo dir, or "none".
+func profileName(cfg *config.Config) string {
+	if cfg.Profile == "" {
+		return "none"
+	}
+	return rel(cfg.Dir, cfg.Profile)
 }
 
 // loadConfig finds the repo dir, detects distro and host, and loads the merged

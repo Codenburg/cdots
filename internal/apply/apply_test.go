@@ -1,0 +1,145 @@
+package apply_test
+
+import (
+	"reflect"
+	"testing"
+
+	"github.com/Codenburg/cdots/internal/apply"
+	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/plan"
+)
+
+func item(kind, name string, install bool) plan.Item {
+	status := plan.StatusOK
+	if install {
+		status = plan.StatusInstall
+	}
+	return plan.Item{Kind: kind, Name: name, Status: status}
+}
+
+var scripts = []config.Script{
+	{Name: "fnm", Path: "/repo/scripts/fnm.sh"},
+	{Name: "node", Path: "/repo/scripts/node.sh"},
+	{Name: "brave", Path: "/repo/scripts/brave.fedora.sh"},
+}
+
+func scriptStep(name, path string) apply.Step {
+	return apply.Step{
+		Name:     "script " + name,
+		Commands: [][]string{{"bash", "-euo", "pipefail", "-c", `source "$0"; install`, path}},
+		Check:    []string{"bash", "-euo", "pipefail", "-c", `source "$0"; installed`, path},
+	}
+}
+
+func TestSteps(t *testing.T) {
+	tests := []struct {
+		name  string
+		items []plan.Item
+		want  []apply.Step
+	}{
+		{
+			name: "cachyos: one pacman command for all missing names, paru without sudo, remote, flatpaks, scripts in order",
+			items: []plan.Item{
+				item("pacman", "git", false),
+				item("pacman", "flashrom", true),
+				item("pacman", "flatpak", true),
+				item("aur", "balena-etcher", true),
+				item("remote", "flathub", true),
+				item("flatpak", "org.telegram.desktop", true),
+				item("flatpak", "com.github.tchx84.Flatseal", false),
+				item("flatpak", "com.rtosta.zapzap", true),
+				item("script", "fnm", true),
+				item("script", "node", true),
+			},
+			want: []apply.Step{
+				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom", "flatpak"}}},
+				{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
+				{Name: "remote flathub", Commands: [][]string{{"flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"}}},
+				{Name: "flatpak org.telegram.desktop com.rtosta.zapzap", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "org.telegram.desktop", "com.rtosta.zapzap"}}},
+				scriptStep("fnm", "/repo/scripts/fnm.sh"),
+				scriptStep("node", "/repo/scripts/node.sh"),
+			},
+		},
+		{
+			name:  "fedora uses sudo dnf install -y",
+			items: []plan.Item{item("dnf", "gh", true), item("dnf", "golang", true)},
+			want: []apply.Step{
+				{Name: "dnf gh golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh", "golang"}}},
+			},
+		},
+		{
+			name:  "mint runs apt-get update, then a noninteractive install",
+			items: []plan.Item{item("apt", "git", false), item("apt", "golang-go", true)},
+			want: []apply.Step{
+				{Name: "apt golang-go", Commands: [][]string{
+					{"sudo", "apt-get", "update"},
+					{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "golang-go"},
+				}},
+			},
+		},
+		{
+			name: "flathub remote already present: only the apps are installed",
+			items: []plan.Item{
+				item("remote", "flathub", false),
+				item("flatpak", "org.telegram.desktop", true),
+			},
+			want: []apply.Step{
+				{Name: "flatpak org.telegram.desktop", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "org.telegram.desktop"}}},
+			},
+		},
+		{
+			name:  "one script step per missing script, in plan order, using the resolved path",
+			items: []plan.Item{item("script", "brave", true), item("script", "fnm", false), item("script", "node", true)},
+			want: []apply.Step{
+				scriptStep("brave", "/repo/scripts/brave.fedora.sh"),
+				scriptStep("node", "/repo/scripts/node.sh"),
+			},
+		},
+		{
+			name: "everything ok: nothing to do",
+			items: []plan.Item{
+				item("pacman", "git", false),
+				item("aur", "balena-etcher", false),
+				item("remote", "flathub", false),
+				item("flatpak", "org.telegram.desktop", false),
+				item("script", "fnm", false),
+			},
+			want: nil,
+		},
+		{
+			name:  "empty plan: nothing to do",
+			items: nil,
+			want:  nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := apply.Steps(plan.Plan{Items: tt.items}, scripts)
+			if err != nil {
+				t.Fatalf("Steps() unexpected error: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Steps() =\n%#v\nwant\n%#v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSteps_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		item plan.Item
+		want string
+	}{
+		{name: "script without a resolved path", item: item("script", "zed", true), want: `script "zed": no resolved path`},
+		{name: "unknown item kind", item: item("snap", "x", true), want: `unknown item kind "snap" for "x"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := apply.Steps(plan.Plan{Items: []plan.Item{tt.item}}, scripts)
+			if err == nil || err.Error() != tt.want {
+				t.Fatalf("Steps() error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
