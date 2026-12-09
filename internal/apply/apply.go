@@ -9,15 +9,26 @@ import (
 	"strings"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
 // Step is one unit of work. Its commands run in order and the step stops at
 // the first failing one. Check, when set, must succeed after the commands.
+// Link, when set, links a dotfile in-process instead.
 type Step struct {
 	Name     string
 	Commands [][]string
 	Check    []string
+	Link     *dotfiles.Op
+}
+
+// Dotfiles is what link steps need: the repo files, $HOME, and this run's
+// backup dir for replaced targets.
+type Dotfiles struct {
+	Links  []dotfiles.Link
+	Home   string
+	Backup string
 }
 
 // batchCommands returns the commands that install names of a batched kind.
@@ -42,19 +53,24 @@ func batchCommands(kind string, names []string) [][]string {
 
 // Steps returns the steps for the plan's install items. Native, AUR and
 // Flatpak names are batched into one step per kind, placed where the kind's
-// first missing item is; each script is its own step. Items that are ok
-// produce nothing.
-func Steps(p plan.Plan, scripts []config.Script) ([]Step, error) {
+// first missing item is; each script and each link or replace is its own
+// step. Items that are ok produce nothing.
+func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) {
 	paths := map[string]string{}
 	for _, s := range scripts {
 		paths[s.Name] = s.Path
+	}
+
+	sources := map[string]dotfiles.Link{}
+	for _, l := range dots.Links {
+		sources[l.Name()] = l
 	}
 
 	var steps []Step
 	batch := map[string]int{}      // kind -> index of its step
 	names := map[string][]string{} // kind -> missing names
 	for _, it := range p.Items {
-		if it.Status != plan.StatusInstall {
+		if it.Status == plan.StatusOK {
 			continue
 		}
 		switch it.Kind {
@@ -79,6 +95,16 @@ func Steps(p plan.Plan, scripts []config.Script) ([]Step, error) {
 				Commands: [][]string{{"bash", "-euo", "pipefail", "-c", `source "$0"; install`, path}},
 				Check:    []string{"bash", "-euo", "pipefail", "-c", `source "$0"; installed`, path},
 			})
+		case "link":
+			l, ok := sources[it.Name]
+			if !ok {
+				return nil, fmt.Errorf("link %q: no file under home/", it.Name)
+			}
+			op := &dotfiles.Op{Home: dots.Home, Rel: l.Rel, Source: l.Source}
+			if it.Status == plan.StatusReplace {
+				op.Backup = dots.Backup
+			}
+			steps = append(steps, Step{Name: it.Status + " " + it.Name, Link: op})
 		default:
 			return nil, fmt.Errorf("unknown item kind %q for %q", it.Kind, it.Name)
 		}
@@ -104,6 +130,9 @@ func Run(steps []Step, stdin io.Reader, stdout, stderr io.Writer) []string {
 }
 
 func runStep(s Step, stdin io.Reader, stdout, stderr io.Writer) error {
+	if s.Link != nil {
+		return s.Link.Run(stdout)
+	}
 	for _, argv := range s.Commands {
 		fmt.Fprintf(stdout, "==> %s\n", shellJoin(argv))
 		cmd := exec.Command(argv[0], argv[1:]...)

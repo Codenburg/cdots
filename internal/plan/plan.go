@@ -9,16 +9,20 @@ import (
 	"strings"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 )
 
 // Item statuses.
 const (
 	StatusOK      = "ok"
 	StatusInstall = "install"
+	StatusLink    = "link"
+	StatusReplace = "replace"
 )
 
 // Item is one thing cdots manages. Kind is the native manager name
-// (pacman, dnf, apt), "aur", "remote", "flatpak" or "script".
+// (pacman, dnf, apt), "aur", "remote", "flatpak", "script" or "link"
+// (a dotfile; its Name is the ~/... target).
 type Item struct {
 	Kind   string
 	Name   string
@@ -27,19 +31,20 @@ type Item struct {
 
 // Facts is what a probe observed on this machine.
 type Facts struct {
-	NativeManager bool            // the distro's package query tool is present
-	Native        map[string]bool // installed native and AUR package names
-	Flatpak       bool            // the flatpak binary is present
-	Flathub       bool            // the flathub user remote exists
-	Flatpaks      map[string]bool // installed Flatpak app IDs (user or system)
-	Scripts       map[string]bool // script names whose installed() succeeded
+	NativeManager bool                      // the distro's package query tool is present
+	Native        map[string]bool           // installed native and AUR package names
+	Flatpak       bool                      // the flatpak binary is present
+	Flathub       bool                      // the flathub user remote exists
+	Flatpaks      map[string]bool           // installed Flatpak app IDs (user or system)
+	Scripts       map[string]bool           // script names whose installed() succeeded
+	Links         map[string]dotfiles.State // dotfile targets by Link.Rel; absent means missing
 }
 
 // Plan is the ordered list of items for one distro and host.
 type Plan struct {
 	Distro  string
 	Host    string
-	Profile string // host profile name, or "none"
+	Profile string // host profile file's base name, or "none"; cdots apply shows the same path as cdots info
 	Preview bool   // built without facts: nothing was probed
 	Items   []Item
 }
@@ -51,9 +56,11 @@ var managers = map[string]string{
 	"mint":    "apt",
 }
 
-// Build returns the plan for cfg. A nil facts means preview: every item is install.
-// Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks, scripts.
-func Build(cfg *config.Config, facts *Facts) (Plan, error) {
+// Build returns the plan for cfg and the dotfile links. A nil facts means
+// preview: every item is install and every link is link.
+// Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks,
+// scripts, links.
+func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error) {
 	manager, ok := managers[cfg.Distro]
 	if !ok {
 		return Plan{}, fmt.Errorf("unsupported distro %q (supported: cachyos, fedora, mint)", cfg.Distro)
@@ -90,16 +97,33 @@ func Build(cfg *config.Config, facts *Facts) (Plan, error) {
 	for _, s := range cfg.Scripts {
 		add("script", s.Name, facts.Scripts[s.Name])
 	}
+	for _, l := range links {
+		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
+	}
 	return p, nil
 }
 
+// linkStatus decides a dotfile from its target's state: missing is link, a
+// symlink to the repo file (or the repo file itself) is ok, anything else is
+// replace (backed up, then linked).
+func linkStatus(st dotfiles.State, source string) string {
+	switch {
+	case !st.Exists:
+		return StatusLink
+	case st.Dest == source || st.Same:
+		return StatusOK
+	default:
+		return StatusReplace
+	}
+}
+
 // Render writes a header, one aligned "<kind>  <status>  <name>" line per item
-// and a summary of ok and to-install counts.
+// and a summary of the counts per status.
 func Render(w io.Writer, p Plan) error {
 	var b strings.Builder
 	distro := p.Distro
 	if p.Preview {
-		distro += " (preview: not this machine's distro, nothing probed, every item shown as install)"
+		distro += " (preview: not this machine's distro, nothing probed, every item shown as install or link)"
 	}
 	fmt.Fprintf(&b, "distro:   %s\nhost:     %s\nprofile:  %s\n\n", distro, p.Host, p.Profile)
 
@@ -113,7 +137,8 @@ func Render(w io.Writer, p Plan) error {
 		fmt.Fprintf(&b, "%-*s  %-*s  %s\n", kindWidth, it.Kind, statusWidth, it.Status, it.Name)
 		counts[it.Status]++
 	}
-	fmt.Fprintf(&b, "\n%d ok, %d to install\n", counts[StatusOK], counts[StatusInstall])
+	fmt.Fprintf(&b, "\n%d ok, %d to install, %d to link, %d to replace\n",
+		counts[StatusOK], counts[StatusInstall], counts[StatusLink], counts[StatusReplace])
 	_, err := io.WriteString(w, b.String())
 	return err
 }

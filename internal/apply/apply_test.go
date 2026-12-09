@@ -6,6 +6,7 @@ import (
 
 	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
@@ -21,6 +22,16 @@ var scripts = []config.Script{
 	{Name: "fnm", Path: "/repo/scripts/fnm.sh"},
 	{Name: "node", Path: "/repo/scripts/node.sh"},
 	{Name: "brave", Path: "/repo/scripts/brave.fedora.sh"},
+}
+
+var dots = apply.Dotfiles{
+	Links: []dotfiles.Link{
+		{Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml"},
+		{Rel: ".config/fish/conf.d/fnm.fish", Source: "/repo/home/.config/fish/conf.d/fnm.fish"},
+		{Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish"},
+	},
+	Home:   "/home/u",
+	Backup: "/home/u/.local/state/cdots/backup/20261209-150405",
 }
 
 func scriptStep(name, path string) apply.Step {
@@ -114,7 +125,7 @@ func TestSteps(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := apply.Steps(plan.Plan{Items: tt.items}, scripts)
+			got, err := apply.Steps(plan.Plan{Items: tt.items}, scripts, dots)
 			if err != nil {
 				t.Fatalf("Steps() unexpected error: %v", err)
 			}
@@ -122,6 +133,32 @@ func TestSteps(t *testing.T) {
 				t.Errorf("Steps() =\n%#v\nwant\n%#v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSteps_Links(t *testing.T) {
+	items := []plan.Item{
+		{Kind: "script", Name: "fnm", Status: plan.StatusInstall},
+		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
+		{Kind: "link", Name: "~/.config/fish/conf.d/fnm.fish", Status: plan.StatusOK},
+		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+	}
+	got, err := apply.Steps(plan.Plan{Items: items}, scripts, dots)
+	if err != nil {
+		t.Fatalf("Steps() unexpected error: %v", err)
+	}
+	want := []apply.Step{
+		scriptStep("fnm", "/repo/scripts/fnm.sh"),
+		{Name: "link ~/.config/alacritty/alacritty.toml", Link: &dotfiles.Op{
+			Home: "/home/u", Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml",
+		}},
+		{Name: "replace ~/.config/fish/config.fish", Link: &dotfiles.Op{
+			Home: "/home/u", Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish",
+			Backup: "/home/u/.local/state/cdots/backup/20261209-150405",
+		}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
 	}
 }
 
@@ -133,10 +170,11 @@ func TestSteps_Errors(t *testing.T) {
 	}{
 		{name: "script without a resolved path", item: item("script", "zed", true), want: `script "zed": no resolved path`},
 		{name: "unknown item kind", item: item("snap", "x", true), want: `unknown item kind "snap" for "x"`},
+		{name: "link without a repo file", item: plan.Item{Kind: "link", Name: "~/.zshrc", Status: plan.StatusLink}, want: `link "~/.zshrc": no file under home/`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := apply.Steps(plan.Plan{Items: []plan.Item{tt.item}}, scripts)
+			_, err := apply.Steps(plan.Plan{Items: []plan.Item{tt.item}}, scripts, dots)
 			if err == nil || err.Error() != tt.want {
 				t.Fatalf("Steps() error = %v, want %q", err, tt.want)
 			}

@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/probe"
 	"github.com/Codenburg/cdots/internal/system"
@@ -26,10 +28,14 @@ Usage:
         Install what is missing and link dotfiles. Run it as your normal
         user: it calls sudo only for the system package manager. A failed
         step is reported, the rest still run, and the run exits 1 at the end.
+        Every file under home/ is symlinked to the same path under $HOME;
+        whatever is already there first moves to
+        ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
         --dry-run prints the plan
-        (ok / install per item) and changes nothing. --distro only works with
-        --dry-run: it previews another distro's plan from this machine,
-        probes nothing and shows every item as install.
+        (ok / install / link / replace per item) and changes nothing.
+        --distro only works with --dry-run: it previews another distro's
+        plan from this machine, probes nothing and shows every item as
+        install (dotfiles as link).
 
 --dir defaults to the executable's directory when it holds config/base.toml,
 else the current directory.
@@ -122,13 +128,24 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	links, err := dotfiles.List(cfg.Dir)
+	if err != nil {
+		return err
+	}
 	var facts *plan.Facts // nil previews another distro: nothing is probed
 	if cfg.Distro == detected {
 		if facts, err = probe.Run(cfg); err != nil {
 			return err
 		}
+		if facts.Links, err = dotfiles.Inspect(home, links); err != nil {
+			return err
+		}
 	}
-	p, err := plan.Build(cfg, facts)
+	p, err := plan.Build(cfg, links, facts)
 	if err != nil {
 		return err
 	}
@@ -140,7 +157,11 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 
-	steps, err := apply.Steps(p, cfg.Scripts)
+	steps, err := apply.Steps(p, cfg.Scripts, apply.Dotfiles{
+		Links:  links,
+		Home:   home,
+		Backup: dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
+	})
 	if err != nil {
 		return err
 	}

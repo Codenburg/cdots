@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
@@ -197,7 +198,7 @@ func TestBuild(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := tt.cfg()
-			p, err := plan.Build(cfg, tt.facts())
+			p, err := plan.Build(cfg, nil, tt.facts())
 			if err != nil {
 				t.Fatalf("Build() unexpected error: %v", err)
 			}
@@ -212,10 +213,72 @@ func TestBuild(t *testing.T) {
 	}
 }
 
+func TestBuild_Links(t *testing.T) {
+	const src = "/repo/home/.config/fish/config.fish"
+	links := []dotfiles.Link{{Rel: ".config/fish/config.fish", Source: src}}
+	tests := []struct {
+		name  string
+		state *dotfiles.State // nil: no facts (preview)
+		want  string
+	}{
+		{name: "missing target is link", state: &dotfiles.State{}, want: plan.StatusLink},
+		{name: "symlink to exactly the repo file is ok", state: &dotfiles.State{Exists: true, Dest: src, Same: true}, want: plan.StatusOK},
+		{name: "target that resolves to the repo file itself is ok", state: &dotfiles.State{Exists: true, Same: true}, want: plan.StatusOK},
+		{name: "regular file is replace", state: &dotfiles.State{Exists: true}, want: plan.StatusReplace},
+		{name: "directory is replace", state: &dotfiles.State{Exists: true}, want: plan.StatusReplace},
+		{name: "symlink elsewhere is replace", state: &dotfiles.State{Exists: true, Dest: "/etc/fish/config.fish"}, want: plan.StatusReplace},
+		{name: "broken symlink is replace", state: &dotfiles.State{Exists: true, Dest: "/gone"}, want: plan.StatusReplace},
+		{name: "preview (no facts) is link", state: nil, want: plan.StatusLink},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := cachyCfg()
+			cfg.Packages, cfg.AUR, cfg.Flatpaks = nil, nil, nil
+			var facts *plan.Facts
+			if tt.state != nil {
+				facts = allFacts()
+				facts.Links = map[string]dotfiles.State{".config/fish/config.fish": *tt.state}
+			}
+			p, err := plan.Build(cfg, links, facts)
+			if err != nil {
+				t.Fatalf("Build() unexpected error: %v", err)
+			}
+			want := plan.Item{Kind: "link", Name: "~/.config/fish/config.fish", Status: tt.want}
+			if n := len(p.Items); n == 0 || p.Items[n-1] != want {
+				t.Errorf("Build() items = %v, want last item %v", p.Items, want)
+			}
+		})
+	}
+}
+
+func TestBuild_LinksAfterScriptsInListOrder(t *testing.T) {
+	links := []dotfiles.Link{
+		{Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml"},
+		{Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish"},
+	}
+	facts := allFacts()
+	facts.Links = map[string]dotfiles.State{".config/fish/config.fish": {Exists: true}}
+	cfg := cachyCfg()
+	cfg.Packages, cfg.AUR, cfg.Flatpaks = nil, nil, nil
+	p, err := plan.Build(cfg, links, facts)
+	if err != nil {
+		t.Fatalf("Build() unexpected error: %v", err)
+	}
+	want := []plan.Item{
+		{Kind: "script", Name: "fnm", Status: plan.StatusOK},
+		{Kind: "script", Name: "node", Status: plan.StatusOK},
+		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
+		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+	}
+	if !reflect.DeepEqual(p.Items, want) {
+		t.Errorf("Build() items =\n%v\nwant\n%v", p.Items, want)
+	}
+}
+
 func TestBuild_UnknownDistro(t *testing.T) {
 	cfg := cachyCfg()
 	cfg.Distro = "ubuntu"
-	_, err := plan.Build(cfg, allFacts())
+	_, err := plan.Build(cfg, nil, allFacts())
 	want := `unsupported distro "ubuntu" (supported: cachyos, fedora, mint)`
 	if err == nil || err.Error() != want {
 		t.Fatalf("Build() error = %v, want %q", err, want)
@@ -246,20 +309,40 @@ aur      install  balena-etcher
 flatpak  install  org.telegram.desktop
 script   ok       fnm
 
-2 ok, 2 to install
+2 ok, 2 to install, 0 to link, 0 to replace
+`,
+		},
+		{
+			name: "link items and their counts",
+			plan: plan.Plan{Distro: "cachyos", Host: "moby-dick", Profile: "none", Items: []plan.Item{
+				{Kind: "script", Name: "fnm", Status: plan.StatusOK},
+				{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
+				{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+				{Kind: "link", Name: "~/.bashrc", Status: plan.StatusOK},
+			}},
+			want: `distro:   cachyos
+host:     moby-dick
+profile:  none
+
+script  ok       fnm
+link    link     ~/.config/alacritty/alacritty.toml
+link    replace  ~/.config/fish/config.fish
+link    ok       ~/.bashrc
+
+2 ok, 0 to install, 1 to link, 1 to replace
 `,
 		},
 		{
 			name: "preview says nothing was probed",
 			plan: plan.Plan{Distro: "fedora", Host: "moby-dick", Profile: "none", Preview: true,
 				Items: []plan.Item{{Kind: "dnf", Name: "gh", Status: plan.StatusInstall}}},
-			want: `distro:   fedora (preview: not this machine's distro, nothing probed, every item shown as install)
+			want: `distro:   fedora (preview: not this machine's distro, nothing probed, every item shown as install or link)
 host:     moby-dick
 profile:  none
 
 dnf  install  gh
 
-0 ok, 1 to install
+0 ok, 1 to install, 0 to link, 0 to replace
 `,
 		},
 	}

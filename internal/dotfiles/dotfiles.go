@@ -1,0 +1,150 @@
+// Package dotfiles maps the repo's home/ tree onto $HOME: every regular file
+// under home/ becomes a symlink at the same path under $HOME. Whatever is
+// already at a target is moved into a backup dir first; nothing is deleted.
+package dotfiles
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Link is one file under the repo's home/ dir.
+type Link struct {
+	Rel    string // slash path relative to home/ and to $HOME
+	Source string // absolute path of the repo file
+}
+
+// Name is the link's target as shown to the user.
+func (l Link) Name() string { return "~/" + l.Rel }
+
+// State is what lstat saw at a link's target. The zero value means missing.
+type State struct {
+	Exists bool   // something is at the target (lstat succeeded)
+	Dest   string // the symlink's destination; empty when the target is not a symlink
+	Same   bool   // the target resolves to the repo file itself
+}
+
+// Op links one file, moving whatever is at the target into Backup first.
+type Op struct {
+	Home   string // $HOME
+	Rel    string // path under home/ and $HOME
+	Source string // absolute repo file
+	Backup string // this run's backup dir when the target must move; empty otherwise
+}
+
+// List returns the regular files under dir/home in WalkDir's lexical path
+// order. dir must be absolute. A missing home/ dir means no links.
+func List(dir string) ([]Link, error) {
+	root := filepath.Join(dir, "home")
+	var links []Link
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root && errors.Is(err, fs.ErrNotExist) {
+				return filepath.SkipDir
+			}
+			return err
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		links = append(links, Link{Rel: filepath.ToSlash(rel), Source: path})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list dotfiles: %w", err)
+	}
+	return links, nil
+}
+
+// Inspect lstats every link's target under home, keyed by Rel.
+func Inspect(home string, links []Link) (map[string]State, error) {
+	states := map[string]State{}
+	for _, l := range links {
+		target := filepath.Join(home, l.Rel)
+		info, err := os.Lstat(target)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // missing: the zero State
+		}
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w", target, err)
+		}
+		st := State{Exists: true}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			if st.Dest, err = os.Readlink(target); err != nil {
+				return nil, fmt.Errorf("inspect %s: %w", target, err)
+			}
+		}
+		// A target reached through a linked parent dir can be the repo file
+		// itself; moving it would move the repo file.
+		if ti, err := os.Stat(target); err == nil {
+			if si, err := os.Stat(l.Source); err == nil {
+				st.Same = os.SameFile(ti, si)
+			}
+		}
+		states[l.Rel] = st
+	}
+	return states, nil
+}
+
+// StateHome returns $XDG_STATE_HOME, or home/.local/state when it is unset
+// or relative (the XDG spec ignores relative paths).
+func StateHome(home, xdg string) string {
+	if filepath.IsAbs(xdg) {
+		return xdg
+	}
+	return filepath.Join(home, ".local", "state")
+}
+
+// BackupDir returns the backup dir of a run started at now.
+func BackupDir(stateHome string, now time.Time) string {
+	return filepath.Join(stateHome, "cdots", "backup", now.Format("20060102-150405"))
+}
+
+// Run creates the target's parent dirs, moves an existing target into the
+// backup dir when Backup is set, and creates the symlink. It never deletes or
+// overwrites anything: an existing backup path or a failed move stops it with
+// the original left in place.
+func (o Op) Run(w io.Writer) error {
+	target := filepath.Join(o.Home, o.Rel)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return fmt.Errorf("create parent dir: %w", err)
+	}
+	if o.Backup != "" {
+		backup := filepath.Join(o.Backup, o.Rel)
+		fmt.Fprintf(w, "==> backup %s -> %s\n", o.short(target), o.short(backup))
+		if _, err := os.Lstat(backup); err == nil {
+			return fmt.Errorf("backup %s already exists; nothing was moved", backup)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("check backup path: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+			return fmt.Errorf("create backup dir: %w", err)
+		}
+		if err := os.Rename(target, backup); err != nil {
+			return fmt.Errorf("move %s to the backup dir (it stays in place): %w", target, err)
+		}
+	}
+	fmt.Fprintf(w, "==> link %s -> %s\n", o.short(target), o.Source)
+	if err := os.Symlink(o.Source, target); err != nil {
+		return fmt.Errorf("create symlink: %w", err)
+	}
+	return nil
+}
+
+// short shows a path under $HOME as ~/...
+func (o Op) short(path string) string {
+	if rel, ok := strings.CutPrefix(path, o.Home+string(filepath.Separator)); ok {
+		return "~/" + rel
+	}
+	return path
+}
