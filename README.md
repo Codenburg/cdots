@@ -22,18 +22,24 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 ```
 
 `bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
-it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` and runs
-`cdots apply`. Arguments are passed on: `sh bootstrap.sh --dry-run` only prints
-the plan.
+it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` inside
+that checkout and runs `./cdots apply`. Arguments are passed on:
+`sh bootstrap.sh --dry-run` only prints the plan.
 
-Already set up:
+Already set up: the binary is `./cdots` in the checkout (not on PATH), so run it
+from there (rebuild with `go build -o cdots .` after pulling):
 
 ```sh
-cdots info                              # distro, host, profile, merged lists
-cdots apply --dry-run                   # ok / install per item, changes nothing
-cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
-cdots apply                             # install what's missing, link dotfiles
+cd ~/cdots                                # your checkout
+./cdots info                              # distro, host, profile, merged lists
+./cdots apply --dry-run                   # ok / install / link / replace per item, changes nothing
+./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
+./cdots apply                             # install what's missing, link dotfiles
 ```
+
+Plan statuses: `ok` already there; `install` missing, will be installed;
+`link` dotfile target missing, will be symlinked; `replace` something else is
+at the target, it is backed up and replaced by the symlink.
 
 `--distro` only works with `--dry-run`: it previews another distro's plan from
 this machine without probing anything.
@@ -62,10 +68,10 @@ bootstrap.sh                   fresh-machine entry point
 | `skip`     | host files only        | drop inherited items from base and distro lists |
 
 ```toml
-# config/base.toml: same package name on pacman, dnf and apt
+# config/base.toml (complete): same package name on pacman, dnf and apt
 packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
-scripts  = ["fnm", "node", "herdr", "gentle-ai"]
+scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]
 
 # config/cachyos.toml (trimmed)
 packages = ["paru", "github-cli", "go", "python", "brave-bin", "zed"]
@@ -116,7 +122,7 @@ install() {                      # runs only when missing
 `home/` mirrors `$HOME`. Each **file** gets its own symlink, for example
 `~/.config/fish/config.fish -> <repo>/home/.config/fish/config.fish`.
 A file already at the target is moved to
-`~/.local/state/cdots/backup/<time>/` first.
+`${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/` first.
 
 ## What `cdots apply` does
 
