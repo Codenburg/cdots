@@ -1,0 +1,17 @@
+# CachyOS only: names and sources that differ from other distros.
+
+# Native packages from the pacman sync repos.
+packages = [
+  "paru",
+  "github-cli",
+  "go",
+  "python",
+  "brave-bin",
+  "zed",
+  "ttf-jetbrains-mono-nerd",
+  "localsend",
+  "obsidian",
+]
+
+# AUR packages, installed with paru. This key exists only for CachyOS.
+aur = ["balena-etcher"]

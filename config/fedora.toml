@@ -1,0 +1,10 @@
+# Fedora only: names and sources that differ from other distros.
+
+# Native packages, installed with dnf.
+packages = ["gh", "golang", "python3"]
+
+# Flathub app IDs (native packages on CachyOS).
+flatpaks = ["org.localsend.localsend_app", "md.obsidian.Obsidian"]
+
+# Software outside the Fedora repos, installed by scripts/<name>[.fedora].sh.
+scripts = ["brave", "zed", "nerd-font", "etcher"]

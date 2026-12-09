@@ -1,0 +1,10 @@
+# Every machine. Package names here must be the same on pacman, dnf and apt.
+
+# Native packages, installed with the distro's package manager.
+packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+
+# Flathub app IDs, installed per user.
+flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
+
+# Scripts in scripts/ (<name>.<distro>.sh wins over <name>.sh), run in this order.
+scripts = ["fnm", "node", "herdr"]

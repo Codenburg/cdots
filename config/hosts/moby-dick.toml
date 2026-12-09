@@ -1,0 +1,5 @@
+# Host profile for moby-dick, picked by hostname. Same keys as the other
+# levels, plus skip, which drops inherited items from base and distro lists.
+#
+# packages = ["steam"]
+# skip     = ["flashrom"]

@@ -1,0 +1,10 @@
+# Linux Mint only: names and sources that differ from other distros.
+
+# Native packages, installed with apt. golang-go is the distro Go.
+packages = ["gh", "golang-go", "python3"]
+
+# Flathub app IDs (native packages on CachyOS).
+flatpaks = ["org.localsend.localsend_app", "md.obsidian.Obsidian"]
+
+# Software outside the Mint repos, installed by scripts/<name>[.mint].sh.
+scripts = ["brave", "zed", "nerd-font", "etcher"]
