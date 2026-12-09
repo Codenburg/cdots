@@ -28,6 +28,7 @@ type State struct {
 	Exists bool   // something is at the target (lstat succeeded)
 	Dest   string // the symlink's destination; empty when the target is not a symlink
 	Same   bool   // the target resolves to the repo file itself
+	Err    error  // the target could not be inspected (e.g. a parent is a file); it plans as replace
 }
 
 // Op links one file, moving whatever is at the target into Backup first.
@@ -36,11 +37,16 @@ type Op struct {
 	Rel    string // path under home/ and $HOME
 	Source string // absolute repo file
 	Backup string // this run's backup dir when the target must move; empty otherwise
+	Err    error  // why the target could not be inspected; Run fails with it and touches nothing
 }
 
 // List returns the regular files under dir/home in WalkDir's lexical path
 // order. dir must be absolute. A missing home/ dir means no links.
 func List(dir string) ([]Link, error) {
+	// A relative source would make a dangling symlink relative to the target's dir.
+	if !filepath.IsAbs(dir) {
+		return nil, fmt.Errorf("list dotfiles: repo dir %q is not absolute", dir)
+	}
 	root := filepath.Join(dir, "home")
 	var links []Link
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -66,8 +72,10 @@ func List(dir string) ([]Link, error) {
 	return links, nil
 }
 
-// Inspect lstats every link's target under home, keyed by Rel.
-func Inspect(home string, links []Link) (map[string]State, error) {
+// Inspect lstats every link's target under home, keyed by Rel. A target that
+// cannot be inspected gets its error in State.Err; the other targets are
+// unaffected.
+func Inspect(home string, links []Link) map[string]State {
 	states := map[string]State{}
 	for _, l := range links {
 		target := filepath.Join(home, l.Rel)
@@ -76,12 +84,14 @@ func Inspect(home string, links []Link) (map[string]State, error) {
 			continue // missing: the zero State
 		}
 		if err != nil {
-			return nil, fmt.Errorf("inspect %s: %w", target, err)
+			states[l.Rel] = State{Err: err}
+			continue
 		}
 		st := State{Exists: true}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			if st.Dest, err = os.Readlink(target); err != nil {
-				return nil, fmt.Errorf("inspect %s: %w", target, err)
+				states[l.Rel] = State{Exists: true, Err: err}
+				continue
 			}
 		}
 		// A target reached through a linked parent dir can be the repo file
@@ -93,7 +103,7 @@ func Inspect(home string, links []Link) (map[string]State, error) {
 		}
 		states[l.Rel] = st
 	}
-	return states, nil
+	return states
 }
 
 // StateHome returns $XDG_STATE_HOME, or home/.local/state when it is unset
@@ -116,11 +126,15 @@ func BackupDir(stateHome string, now time.Time) string {
 // the original left in place.
 func (o Op) Run(w io.Writer) error {
 	target := filepath.Join(o.Home, o.Rel)
+	if o.Err != nil {
+		return fmt.Errorf("cannot inspect %s, left untouched: %w", target, o.Err)
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fmt.Errorf("create parent dir: %w", err)
 	}
+	backup := ""
 	if o.Backup != "" {
-		backup := filepath.Join(o.Backup, o.Rel)
+		backup = filepath.Join(o.Backup, o.Rel)
 		fmt.Fprintf(w, "==> backup %s -> %s\n", o.short(target), o.short(backup))
 		if _, err := os.Lstat(backup); err == nil {
 			return fmt.Errorf("backup %s already exists; nothing was moved", backup)
@@ -136,7 +150,10 @@ func (o Op) Run(w io.Writer) error {
 	}
 	fmt.Fprintf(w, "==> link %s -> %s\n", o.short(target), o.Source)
 	if err := os.Symlink(o.Source, target); err != nil {
-		return fmt.Errorf("create symlink: %w", err)
+		if backup != "" {
+			return fmt.Errorf("create symlink %s (the original is now at %s): %w", target, backup, err)
+		}
+		return fmt.Errorf("create symlink %s: %w", target, err)
 	}
 	return nil
 }

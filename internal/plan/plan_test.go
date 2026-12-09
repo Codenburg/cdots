@@ -2,6 +2,7 @@ package plan_test
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -228,6 +229,7 @@ func TestBuild_Links(t *testing.T) {
 		{name: "directory is replace", state: &dotfiles.State{Exists: true}, want: plan.StatusReplace},
 		{name: "symlink elsewhere is replace", state: &dotfiles.State{Exists: true, Dest: "/etc/fish/config.fish"}, want: plan.StatusReplace},
 		{name: "broken symlink is replace", state: &dotfiles.State{Exists: true, Dest: "/gone"}, want: plan.StatusReplace},
+		{name: "target that could not be inspected is replace", state: &dotfiles.State{Err: errors.New("lstat: not a directory")}, want: plan.StatusReplace},
 		{name: "preview (no facts) is link", state: nil, want: plan.StatusLink},
 	}
 	for _, tt := range tests {
@@ -269,6 +271,35 @@ func TestBuild_LinksAfterScriptsInListOrder(t *testing.T) {
 		{Kind: "script", Name: "node", Status: plan.StatusOK},
 		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
 		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+	}
+	if !reflect.DeepEqual(p.Items, want) {
+		t.Errorf("Build() items =\n%v\nwant\n%v", p.Items, want)
+	}
+}
+
+func TestBuild_InspectErrorAffectsOnlyItsTarget(t *testing.T) {
+	links := []dotfiles.Link{
+		{Rel: ".bashrc/x", Source: "/repo/home/.bashrc/x"},
+		{Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml"},
+		{Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish"},
+	}
+	facts := allFacts()
+	facts.Links = map[string]dotfiles.State{
+		".bashrc/x":                {Err: errors.New("lstat /home/u/.bashrc/x: not a directory")},
+		".config/fish/config.fish": {Exists: true, Dest: "/repo/home/.config/fish/config.fish", Same: true},
+	}
+	cfg := cachyCfg()
+	cfg.Packages, cfg.AUR, cfg.Flatpaks = nil, nil, nil
+	p, err := plan.Build(cfg, links, facts)
+	if err != nil {
+		t.Fatalf("Build() unexpected error: %v", err)
+	}
+	want := []plan.Item{
+		{Kind: "script", Name: "fnm", Status: plan.StatusOK},
+		{Kind: "script", Name: "node", Status: plan.StatusOK},
+		{Kind: "link", Name: "~/.bashrc/x", Status: plan.StatusReplace},
+		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
+		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusOK},
 	}
 	if !reflect.DeepEqual(p.Items, want) {
 		t.Errorf("Build() items =\n%v\nwant\n%v", p.Items, want)

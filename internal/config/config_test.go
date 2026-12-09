@@ -302,3 +302,45 @@ func TestFindDir(t *testing.T) {
 		})
 	}
 }
+
+// TestFindDir_Relative changes the process cwd, so it must not run in parallel.
+func TestFindDir_Relative(t *testing.T) {
+	repo, err := filepath.EvalSymlinks(writeRepo(t, map[string]string{"config/base.toml": ""}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(filepath.Dir(repo)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chdir(prev); err != nil {
+			t.Fatal(err)
+		}
+	})
+	name := filepath.Base(repo)
+
+	tests := []struct {
+		name    string
+		flagDir string
+		cwd     string
+	}{
+		{name: "relative --dir becomes absolute and clean", flagDir: "./" + name + "/"},
+		{name: "--dir . style path with .. is cleaned", flagDir: name + "/../" + name},
+		{name: "relative cwd fallback becomes absolute", cwd: name},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := config.FindDir(tt.flagDir, "", tt.cwd)
+			if err != nil {
+				t.Fatalf("FindDir() unexpected error: %v", err)
+			}
+			if got != repo || !filepath.IsAbs(got) {
+				t.Fatalf("FindDir() = %q, want %q", got, repo)
+			}
+		})
+	}
+}

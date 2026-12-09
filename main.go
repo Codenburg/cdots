@@ -27,7 +27,8 @@ Usage:
   cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--dir DIR]
         Install what is missing and link dotfiles. Run it as your normal
         user: it calls sudo only for the system package manager. A failed
-        step is reported, the rest still run, and the run exits 1 at the end.
+        step is reported, the rest still run, and the run exits 1 at the end;
+        a failed batch package install is retried one name at a time.
         Every file under home/ is symlinked to the same path under $HOME;
         whatever is already there first moves to
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
@@ -138,12 +139,10 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	}
 	var facts *plan.Facts // nil previews another distro: nothing is probed
 	if cfg.Distro == detected {
-		if facts, err = probe.Run(cfg); err != nil {
+		if facts, err = probe.Run(cfg, stderr); err != nil {
 			return err
 		}
-		if facts.Links, err = dotfiles.Inspect(home, links); err != nil {
-			return err
-		}
+		facts.Links = dotfiles.Inspect(home, links)
 	}
 	p, err := plan.Build(cfg, links, facts)
 	if err != nil {
@@ -161,6 +160,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		Links:  links,
 		Home:   home,
 		Backup: dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
+		States: facts.Links,
 	})
 	if err != nil {
 		return err
@@ -172,11 +172,12 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout)
 	failed := apply.Run(steps, os.Stdin, stdout, stderr)
 	if len(failed) > 0 {
-		fmt.Fprintf(stderr, "\nfailed steps (%d of %d):\n", len(failed), len(steps))
+		// A retried batch lists each failed name, so this can exceed len(steps).
+		fmt.Fprintf(stderr, "\nfailed (%d):\n", len(failed))
 		for _, name := range failed {
 			fmt.Fprintf(stderr, "  %s\n", name)
 		}
-		return fmt.Errorf("apply: %d of %d steps failed", len(failed), len(steps))
+		return fmt.Errorf("apply: %d failed (listed above)", len(failed))
 	}
 	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
 	return nil

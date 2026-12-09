@@ -15,40 +15,59 @@ import (
 
 // Step is one unit of work. Its commands run in order and the step stops at
 // the first failing one. Check, when set, must succeed after the commands.
-// Link, when set, links a dotfile in-process instead.
+// Link, when set, links a dotfile in-process instead. Retry, when set, holds
+// one step per name of a batch install: they run only when the batch's last
+// command (the install itself) fails.
 type Step struct {
 	Name     string
 	Commands [][]string
 	Check    []string
 	Link     *dotfiles.Op
+	Retry    []Step
 }
 
-// Dotfiles is what link steps need: the repo files, $HOME, and this run's
-// backup dir for replaced targets.
+// Dotfiles is what link steps need: the repo files, $HOME, this run's
+// backup dir for replaced targets, and what Inspect saw at each target.
 type Dotfiles struct {
 	Links  []dotfiles.Link
 	Home   string
 	Backup string
+	States map[string]dotfiles.State // by Link.Rel
 }
 
-// batchCommands returns the commands that install names of a batched kind.
+// installCommand returns the command that installs names of a batched kind.
 // Only the system package managers run through sudo; paru runs as the user.
-func batchCommands(kind string, names []string) [][]string {
+func installCommand(kind string, names []string) []string {
+	var argv []string
 	switch kind {
 	case "pacman":
-		return [][]string{append([]string{"sudo", "pacman", "-S", "--needed", "--noconfirm"}, names...)}
+		argv = []string{"sudo", "pacman", "-S", "--needed", "--noconfirm"}
 	case "dnf":
-		return [][]string{append([]string{"sudo", "dnf", "install", "-y"}, names...)}
+		argv = []string{"sudo", "dnf", "install", "-y"}
 	case "apt":
-		return [][]string{
-			{"sudo", "apt-get", "update"},
-			append([]string{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"}, names...),
-		}
+		argv = []string{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"}
 	case "aur":
-		return [][]string{append([]string{"paru", "-S", "--needed", "--noconfirm"}, names...)}
+		argv = []string{"paru", "-S", "--needed", "--noconfirm"}
 	default: // flatpak
-		return [][]string{append([]string{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub"}, names...)}
+		argv = []string{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub"}
 	}
+	return append(argv, names...)
+}
+
+// batchStep installs all names of a kind in one command (apt refreshes its
+// index first). With more than one name, a failed install is retried one
+// name at a time so one bad name does not block the rest.
+func batchStep(kind string, names []string) Step {
+	s := Step{Name: kind + " " + strings.Join(names, " "), Commands: [][]string{installCommand(kind, names)}}
+	if kind == "apt" {
+		s.Commands = append([][]string{{"sudo", "apt-get", "update"}}, s.Commands...)
+	}
+	if len(names) > 1 {
+		for _, n := range names {
+			s.Retry = append(s.Retry, Step{Name: kind + " " + n, Commands: [][]string{installCommand(kind, []string{n})}})
+		}
+	}
+	return s
 }
 
 // Steps returns the steps for the plan's install items. Native, AUR and
@@ -100,7 +119,7 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 			if !ok {
 				return nil, fmt.Errorf("link %q: no file under home/", it.Name)
 			}
-			op := &dotfiles.Op{Home: dots.Home, Rel: l.Rel, Source: l.Source}
+			op := &dotfiles.Op{Home: dots.Home, Rel: l.Rel, Source: l.Source, Err: dots.States[l.Rel].Err}
 			if it.Status == plan.StatusReplace {
 				op.Backup = dots.Backup
 			}
@@ -110,43 +129,55 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 		}
 	}
 	for kind, i := range batch {
-		steps[i] = Step{Name: kind + " " + strings.Join(names[kind], " "), Commands: batchCommands(kind, names[kind])}
+		steps[i] = batchStep(kind, names[kind])
 	}
 	return steps, nil
 }
 
 // Run executes the steps in order, streaming each command's stdin, stdout and
-// stderr. A failed step is reported on stderr and the run goes on. It returns
-// the names of the failed steps.
+// stderr. A failed step is reported on stderr and the run goes on; a failed
+// batch install with Retry steps is retried name by name instead. It returns
+// the names of the failed steps (for a retried batch, of the failed names).
 func Run(steps []Step, stdin io.Reader, stdout, stderr io.Writer) []string {
 	var failed []string
 	for _, s := range steps {
-		if err := runStep(s, stdin, stdout, stderr); err != nil {
-			fmt.Fprintf(stderr, "cdots: step %q failed: %v\n", s.Name, err)
-			failed = append(failed, s.Name)
+		retry, err := runStep(s, stdin, stdout, stderr)
+		if err == nil {
+			continue
 		}
+		if retry {
+			fmt.Fprintf(stderr, "cdots: step %q failed: %v; retrying each name on its own\n", s.Name, err)
+			failed = append(failed, Run(s.Retry, stdin, stdout, stderr)...)
+			continue
+		}
+		fmt.Fprintf(stderr, "cdots: step %q failed: %v\n", s.Name, err)
+		failed = append(failed, s.Name)
 	}
 	return failed
 }
 
-func runStep(s Step, stdin io.Reader, stdout, stderr io.Writer) error {
+// runStep runs one step. retry reports that the step's last command failed
+// and the step has Retry steps to run instead.
+func runStep(s Step, stdin io.Reader, stdout, stderr io.Writer) (retry bool, err error) {
 	if s.Link != nil {
-		return s.Link.Run(stdout)
+		return false, s.Link.Run(stdout)
 	}
-	for _, argv := range s.Commands {
+	for i, argv := range s.Commands {
 		fmt.Fprintf(stdout, "==> %s\n", shellJoin(argv))
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("%s: %w", argv[0], err)
+			return i == len(s.Commands)-1 && len(s.Retry) > 0, fmt.Errorf("%s: %w", argv[0], err)
 		}
 	}
 	if s.Check != nil {
-		if err := exec.Command(s.Check[0], s.Check[1:]...).Run(); err != nil {
-			return fmt.Errorf("install finished but the installed check still fails: %w", err)
+		check := exec.Command(s.Check[0], s.Check[1:]...)
+		check.Stderr = stderr
+		if err := check.Run(); err != nil {
+			return false, fmt.Errorf("install finished but the installed check still fails: %w", err)
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // shellJoin renders argv as a shell command line, quoting where needed.

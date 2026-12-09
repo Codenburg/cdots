@@ -52,6 +52,14 @@ func TestList_NoHomeDir(t *testing.T) {
 	}
 }
 
+func TestList_RelativeDir(t *testing.T) {
+	got, err := dotfiles.List("repo")
+	want := `list dotfiles: repo dir "repo" is not absolute`
+	if err == nil || err.Error() != want || got != nil {
+		t.Fatalf("List() = %v, %v; want no links and error %q", got, err, want)
+	}
+}
+
 func TestStateHome(t *testing.T) {
 	tests := []struct {
 		name string

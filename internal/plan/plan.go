@@ -105,9 +105,12 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 
 // linkStatus decides a dotfile from its target's state: missing is link, a
 // symlink to the repo file (or the repo file itself) is ok, anything else is
-// replace (backed up, then linked).
+// replace (backed up, then linked). A target that could not be inspected is
+// replace too; its apply step then fails with the inspect error.
 func linkStatus(st dotfiles.State, source string) string {
 	switch {
+	case st.Err != nil:
+		return StatusReplace
 	case !st.Exists:
 		return StatusLink
 	case st.Dest == source || st.Same:

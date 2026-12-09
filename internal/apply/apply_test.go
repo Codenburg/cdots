@@ -1,6 +1,7 @@
 package apply_test
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -63,10 +64,16 @@ func TestSteps(t *testing.T) {
 				item("script", "node", true),
 			},
 			want: []apply.Step{
-				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom", "flatpak"}}},
+				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom", "flatpak"}}, Retry: []apply.Step{
+					{Name: "pacman flashrom", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom"}}},
+					{Name: "pacman flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flatpak"}}},
+				}},
 				{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
 				{Name: "remote flathub", Commands: [][]string{{"flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"}}},
-				{Name: "flatpak org.telegram.desktop com.rtosta.zapzap", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "org.telegram.desktop", "com.rtosta.zapzap"}}},
+				{Name: "flatpak org.telegram.desktop com.rtosta.zapzap", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "org.telegram.desktop", "com.rtosta.zapzap"}}, Retry: []apply.Step{
+					{Name: "flatpak org.telegram.desktop", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "org.telegram.desktop"}}},
+					{Name: "flatpak com.rtosta.zapzap", Commands: [][]string{{"flatpak", "install", "--user", "-y", "--noninteractive", "flathub", "com.rtosta.zapzap"}}},
+				}},
 				scriptStep("fnm", "/repo/scripts/fnm.sh"),
 				scriptStep("node", "/repo/scripts/node.sh"),
 			},
@@ -75,7 +82,10 @@ func TestSteps(t *testing.T) {
 			name:  "fedora uses sudo dnf install -y",
 			items: []plan.Item{item("dnf", "gh", true), item("dnf", "golang", true)},
 			want: []apply.Step{
-				{Name: "dnf gh golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh", "golang"}}},
+				{Name: "dnf gh golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh", "golang"}}, Retry: []apply.Step{
+					{Name: "dnf gh", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh"}}},
+					{Name: "dnf golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "golang"}}},
+				}},
 			},
 		},
 		{
@@ -85,6 +95,29 @@ func TestSteps(t *testing.T) {
 				{Name: "apt golang-go", Commands: [][]string{
 					{"sudo", "apt-get", "update"},
 					{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "golang-go"},
+				}},
+			},
+		},
+		{
+			name:  "mint retries a failed batch name by name without a second apt-get update",
+			items: []plan.Item{item("apt", "gh", true), item("apt", "golang-go", true)},
+			want: []apply.Step{
+				{Name: "apt gh golang-go", Commands: [][]string{
+					{"sudo", "apt-get", "update"},
+					{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "gh", "golang-go"},
+				}, Retry: []apply.Step{
+					{Name: "apt gh", Commands: [][]string{{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "gh"}}},
+					{Name: "apt golang-go", Commands: [][]string{{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "golang-go"}}},
+				}},
+			},
+		},
+		{
+			name:  "aur batch runs paru as the user and retries without sudo",
+			items: []plan.Item{item("aur", "balena-etcher", true), item("aur", "herdr-bin", true)},
+			want: []apply.Step{
+				{Name: "aur balena-etcher herdr-bin", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher", "herdr-bin"}}, Retry: []apply.Step{
+					{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
+					{Name: "aur herdr-bin", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "herdr-bin"}}},
 				}},
 			},
 		},
@@ -155,6 +188,32 @@ func TestSteps_Links(t *testing.T) {
 		{Name: "replace ~/.config/fish/config.fish", Link: &dotfiles.Op{
 			Home: "/home/u", Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish",
 			Backup: "/home/u/.local/state/cdots/backup/20261209-150405",
+		}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
+	}
+}
+
+func TestSteps_LinkInspectError(t *testing.T) {
+	inspectErr := errors.New("lstat /home/u/.config/fish/config.fish: not a directory")
+	d := dots
+	d.States = map[string]dotfiles.State{".config/fish/config.fish": {Err: inspectErr}}
+	items := []plan.Item{
+		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
+		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+	}
+	got, err := apply.Steps(plan.Plan{Items: items}, scripts, d)
+	if err != nil {
+		t.Fatalf("Steps() unexpected error: %v", err)
+	}
+	want := []apply.Step{
+		{Name: "link ~/.config/alacritty/alacritty.toml", Link: &dotfiles.Op{
+			Home: "/home/u", Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml",
+		}},
+		{Name: "replace ~/.config/fish/config.fish", Link: &dotfiles.Op{
+			Home: "/home/u", Rel: ".config/fish/config.fish", Source: "/repo/home/.config/fish/config.fish",
+			Backup: "/home/u/.local/state/cdots/backup/20261209-150405", Err: inspectErr,
 		}},
 	}
 	if !reflect.DeepEqual(got, want) {
