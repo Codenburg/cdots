@@ -1,0 +1,128 @@
+# cdots
+
+One command that sets up any of my machines: it installs all my software and
+links my dotfiles, adapting to the distro (CachyOS, Fedora, Linux Mint) and to
+the specific host. Run it on a fresh install; re-running it later only fills in
+what's missing.
+
+cdots is a single Go binary. This repo also holds the config and the dotfiles.
+
+## Quick start
+
+Fresh machine:
+
+```sh
+git clone https://github.com/Codenburg/cdots.git && sh cdots/bootstrap.sh
+```
+
+or, without cloning first (needs the repo pushed to GitHub):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh | sh
+```
+
+`bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
+it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` and runs
+`cdots apply`. Arguments are passed on: `sh bootstrap.sh --dry-run` only prints
+the plan.
+
+Already set up:
+
+```sh
+cdots info                              # distro, host, profile, merged lists
+cdots apply --dry-run                   # ok / install per item, changes nothing
+cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
+cdots apply                             # install what's missing, link dotfiles
+```
+
+`--distro` only works with `--dry-run`: it previews another distro's plan from
+this machine without probing anything.
+
+## Layout
+
+```
+config/base.toml               every machine
+config/cachyos.toml            per distro: names/sources that differ
+config/fedora.toml
+config/mint.toml
+config/hosts/<hostname>.toml   per host, optional
+scripts/<name>[.<distro>].sh   software that doesn't come from a repo
+home/                          dotfiles, mirrors $HOME
+bootstrap.sh                   fresh-machine entry point
+```
+
+## Config format
+
+| Key        | Where                  | Meaning                                         |
+|------------|------------------------|-------------------------------------------------|
+| `packages` | every level            | native packages (pacman / dnf / apt)            |
+| `flatpaks` | every level            | Flathub app IDs, installed per user             |
+| `scripts`  | every level            | script names from `scripts/`, run in order      |
+| `aur`      | CachyOS only           | AUR packages, installed with `paru`             |
+| `skip`     | host files only        | drop inherited items from base and distro lists |
+
+```toml
+# config/base.toml: same package name on pacman, dnf and apt
+packages = ["git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
+scripts  = ["fnm", "node", "herdr", "gentle-ai"]
+
+# config/cachyos.toml (trimmed)
+packages = ["paru", "github-cli", "go", "python", "brave-bin", "zed"]
+aur      = ["balena-etcher"]
+scripts  = ["gentle-shell"]
+
+# config/hosts/moby-dick.toml (example; the real file has these commented out)
+packages = ["steam"]
+skip     = ["flashrom"]
+```
+
+Rules:
+
+- **Merge**: base + distro + host, deduplicated, order kept, minus `skip`.
+  Script run order follows the same merge, so `gentle-shell` sits at the end
+  of each distro file to run last.
+- **Host file**: `config/hosts/<hostname>.toml`, then the short hostname
+  (before the first dot). No file means no host profile.
+- **Errors**: unknown keys, a `skip` entry that matches nothing, a non-empty
+  `aur` list on Fedora or Mint, and a listed script with no file.
+
+## Scripts
+
+For a script named `brave`, cdots uses `scripts/brave.<distro>.sh` if it
+exists, else `scripts/brave.sh`. The file is sourced by bash and defines two
+functions:
+
+```bash
+# scripts/brave.fedora.sh
+installed() {                    # exit 0 = already there
+  command -v brave-browser >/dev/null
+}
+install() {                      # runs only when missing
+  sudo dnf install -y dnf-plugins-core
+  sudo dnf config-manager addrepo --overwrite \
+    --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo
+  sudo dnf install -y brave-browser
+}
+```
+
+- `installed` has no side effects (no network, no sudo, no writes); it also
+  runs in `--dry-run`.
+- `install` is non-interactive and never edits shell rc files. PATH and
+  shell setup live in the dotfiles (`home/.config/fish/`).
+
+## Dotfiles
+
+`home/` mirrors `$HOME`. Each **file** gets its own symlink, for example
+`~/.config/fish/config.fish -> <repo>/home/.config/fish/config.fish`.
+A file already at the target is moved to
+`~/.local/state/cdots/backup/<time>/` first.
+
+## What `cdots apply` does
+
+- Runs as your normal user. `sudo` is used only for `pacman`, `dnf` and
+  `apt-get`, always with their non-interactive flags. `paru` runs as you.
+- Flatpaks are installed per user (`flatpak install --user`), no sudo.
+- A failed step prints an error and the run continues. Failures are listed at
+  the end and the exit code is non-zero.
+- Re-running only does what is missing; nothing is upgraded.
