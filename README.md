@@ -71,12 +71,12 @@ bootstrap.sh                   fresh-machine entry point
 
 ```toml
 # config/base.toml (complete): same package name on pacman, dnf and apt
-packages = ["curl", "unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+packages = ["unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
-scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]
+scripts = ["fish-shell", "fnm", "node", "codegraph", "herdr", "gentle-ai"]
 
 # config/cachyos.toml (trimmed)
-packages = ["paru", "github-cli", "go", "python", "brave-bin", "zed"]
+packages = ["curl", "paru", "github-cli", "go", "python", "brave-bin", "zed"]
 aur      = ["balena-etcher"]
 scripts  = ["gentle-shell"]
 
@@ -131,7 +131,10 @@ A file already at the target is moved to
 - Runs as your normal user. `sudo` is used for `pacman`, `dnf` and `apt-get`,
   always with their non-interactive flags, and inside distro scripts for
   package-manager setup (Brave's official apt keyring/sources on Mint and dnf
-  repo on Fedora; Etcher's `.rpm`/`.deb` install). `paru` runs as you.
+  repo on Fedora; Etcher's `.rpm`/`.deb` install) and for the login shell
+  (`fish-shell` adds fish to `/etc/shells` if needed and runs `chsh`, or
+  `usermod` where `chsh` is missing, only when your shell isn't fish yet).
+  `paru` runs as you.
 - Flatpaks are installed per user (`flatpak install --user`), no sudo.
 - A failed step prints an error and the run continues. Failures are listed at
   the end and the exit code is non-zero.
