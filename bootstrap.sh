@@ -5,6 +5,10 @@
 #   sh bootstrap.sh              # set up this machine
 #   sh bootstrap.sh --dry-run    # print the plan (bootstrap itself still
 #                                # installs missing git/go, clones and builds)
+#   curl -fsSL <url>/bootstrap.sh | sh -s -- --dry-run   # piped: pass args after -s --
+#
+# Missing git/go are installed with a metadata refresh first (pacman -Syu,
+# dnf --refresh, apt-get update), only when something is missing.
 set -eu
 
 . /etc/os-release
@@ -29,8 +33,8 @@ if [ -n "$missing" ]; then
   echo "bootstrap: installing $missing"
   # shellcheck disable=SC2086 # $missing is a word list
   case "$ID" in
-    cachyos) sudo pacman -S --needed --noconfirm $missing ;;
-    fedora) sudo dnf install -y $missing ;;
+    cachyos) sudo pacman -Syu --needed --noconfirm $missing ;;
+    fedora) sudo dnf install -y --refresh $missing ;;
     linuxmint)
       sudo apt-get update
       sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
