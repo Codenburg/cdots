@@ -38,13 +38,24 @@ type Dotfiles struct {
 
 // installCommand returns the command that installs names of a batched kind.
 // Only the system package managers run through sudo; paru runs as the user.
-func installCommand(kind string, names []string) []string {
+// The batch install refreshes the package metadata first: pacman syncs and
+// upgrades the whole system (-Syu, never a partial -Sy) and dnf uses
+// --refresh. A retry runs right after its failed batch, so it does not
+// refresh again: pacman uses -Su (upgrade against the database the batch
+// just synced, so a single-name install is never a partial upgrade).
+func installCommand(kind string, names []string, retry bool) []string {
 	var argv []string
 	switch kind {
 	case "pacman":
-		argv = []string{"sudo", "pacman", "-S", "--needed", "--noconfirm"}
+		argv = []string{"sudo", "pacman", "-Syu", "--needed", "--noconfirm"}
+		if retry {
+			argv[2] = "-Su"
+		}
 	case "dnf":
 		argv = []string{"sudo", "dnf", "install", "-y"}
+		if !retry {
+			argv = append(argv, "--refresh")
+		}
 	case "apt":
 		argv = []string{"sudo", "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"}
 	case "aur":
@@ -57,15 +68,19 @@ func installCommand(kind string, names []string) []string {
 
 // batchStep installs all names of a kind in one command (apt refreshes its
 // index first). With more than one name, a failed install is retried one
-// name at a time so one bad name does not block the rest.
+// name at a time so one bad name does not block the rest. A pacman batch
+// with no names is the plain -Syu that precedes AUR installs.
 func batchStep(kind string, names []string) Step {
-	s := Step{Name: kind + " " + strings.Join(names, " "), Commands: [][]string{installCommand(kind, names)}}
+	s := Step{Name: kind + " " + strings.Join(names, " "), Commands: [][]string{installCommand(kind, names, false)}}
+	if kind == "pacman" && len(names) == 0 {
+		s.Name = "pacman -Syu"
+	}
 	if kind == "apt" {
 		s.Commands = append([][]string{{"sudo", "apt-get", "update"}}, s.Commands...)
 	}
 	if len(names) > 1 {
 		for _, n := range names {
-			s.Retry = append(s.Retry, Step{Name: kind + " " + n, Commands: [][]string{installCommand(kind, []string{n})}})
+			s.Retry = append(s.Retry, Step{Name: kind + " " + n, Commands: [][]string{installCommand(kind, []string{n}, true)}})
 		}
 	}
 	return s
@@ -74,7 +89,9 @@ func batchStep(kind string, names []string) Step {
 // Steps returns the steps for the plan's install items. Native, AUR and
 // Flatpak names are batched into one step per kind, placed where the kind's
 // first missing item is; each script and each link or replace is its own
-// step. Items that are ok produce nothing.
+// step. Missing AUR items also need the pacman step (its -Syu runs before
+// paru), even when no native package is missing. Items that are ok produce
+// nothing.
 func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) {
 	paths := map[string]string{}
 	for _, s := range scripts {
@@ -95,6 +112,10 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 		}
 		switch it.Kind {
 		case "pacman", "dnf", "apt", "aur", "flatpak":
+			if _, seen := batch["pacman"]; it.Kind == "aur" && !seen {
+				batch["pacman"] = len(steps)
+				steps = append(steps, Step{})
+			}
 			if _, seen := batch[it.Kind]; !seen {
 				batch[it.Kind] = len(steps)
 				steps = append(steps, Step{})

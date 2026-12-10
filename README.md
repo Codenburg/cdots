@@ -135,4 +135,16 @@ A file already at the target is moved to
 - Flatpaks are installed per user (`flatpak install --user`), no sudo.
 - A failed step prints an error and the run continues. Failures are listed at
   the end and the exit code is non-zero.
-- Re-running only does what is missing; nothing is upgraded.
+- Package metadata is refreshed before installing, and only when something
+  is missing:
+  - CachyOS: one `sudo pacman -Syu --needed --noconfirm <missing packages>`,
+    so installing anything (native or AUR) also upgrades the whole system;
+    when only AUR packages are missing it is a plain `-Syu`. Then
+    `paru -S --needed --noconfirm <aur packages>`.
+  - Fedora: `sudo dnf install -y --refresh <missing packages>`.
+  - Mint: `sudo apt-get update`, then
+    `sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y <missing packages>`.
+  - If a batch install fails, each name is retried on its own without
+    refreshing again (pacman retries use `-Su`).
+- Re-running only does what is missing; when nothing is missing, no package
+  manager runs and nothing is upgraded.

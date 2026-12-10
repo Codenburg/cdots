@@ -64,9 +64,9 @@ func TestSteps(t *testing.T) {
 				item("script", "node", true),
 			},
 			want: []apply.Step{
-				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom", "flatpak"}}, Retry: []apply.Step{
-					{Name: "pacman flashrom", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flashrom"}}},
-					{Name: "pacman flatpak", Commands: [][]string{{"sudo", "pacman", "-S", "--needed", "--noconfirm", "flatpak"}}},
+				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-Syu", "--needed", "--noconfirm", "flashrom", "flatpak"}}, Retry: []apply.Step{
+					{Name: "pacman flashrom", Commands: [][]string{{"sudo", "pacman", "-Su", "--needed", "--noconfirm", "flashrom"}}},
+					{Name: "pacman flatpak", Commands: [][]string{{"sudo", "pacman", "-Su", "--needed", "--noconfirm", "flatpak"}}},
 				}},
 				{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
 				{Name: "remote flathub", Commands: [][]string{{"flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"}}},
@@ -79,10 +79,10 @@ func TestSteps(t *testing.T) {
 			},
 		},
 		{
-			name:  "fedora uses sudo dnf install -y",
+			name:  "fedora refreshes metadata in the batch install; retries do not refresh again",
 			items: []plan.Item{item("dnf", "gh", true), item("dnf", "golang", true)},
 			want: []apply.Step{
-				{Name: "dnf gh golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh", "golang"}}, Retry: []apply.Step{
+				{Name: "dnf gh golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "--refresh", "gh", "golang"}}, Retry: []apply.Step{
 					{Name: "dnf gh", Commands: [][]string{{"sudo", "dnf", "install", "-y", "gh"}}},
 					{Name: "dnf golang", Commands: [][]string{{"sudo", "dnf", "install", "-y", "golang"}}},
 				}},
@@ -112,13 +112,29 @@ func TestSteps(t *testing.T) {
 			},
 		},
 		{
-			name:  "aur batch runs paru as the user and retries without sudo",
-			items: []plan.Item{item("aur", "balena-etcher", true), item("aur", "herdr-bin", true)},
+			name:  "aur only: a plain pacman -Syu first, then paru as the user, retried without sudo",
+			items: []plan.Item{item("pacman", "git", false), item("aur", "balena-etcher", true), item("aur", "herdr-bin", true)},
 			want: []apply.Step{
+				{Name: "pacman -Syu", Commands: [][]string{{"sudo", "pacman", "-Syu", "--needed", "--noconfirm"}}},
 				{Name: "aur balena-etcher herdr-bin", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher", "herdr-bin"}}, Retry: []apply.Step{
 					{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
 					{Name: "aur herdr-bin", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "herdr-bin"}}},
 				}},
+			},
+		},
+		{
+			name:  "aur only, no native packages listed: the -Syu still runs before paru",
+			items: []plan.Item{item("aur", "balena-etcher", true)},
+			want: []apply.Step{
+				{Name: "pacman -Syu", Commands: [][]string{{"sudo", "pacman", "-Syu", "--needed", "--noconfirm"}}},
+				{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
+			},
+		},
+		{
+			name:  "one native package: -Syu with it, no retry",
+			items: []plan.Item{item("pacman", "flashrom", true), item("aur", "balena-etcher", false)},
+			want: []apply.Step{
+				{Name: "pacman flashrom", Commands: [][]string{{"sudo", "pacman", "-Syu", "--needed", "--noconfirm", "flashrom"}}},
 			},
 		},
 		{
