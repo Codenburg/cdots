@@ -131,6 +131,17 @@ func TestSteps(t *testing.T) {
 			},
 		},
 		{
+			name:  "aur item before native ones: the pacman step takes the aur position and the later native names, ahead of paru",
+			items: []plan.Item{item("aur", "balena-etcher", true), item("pacman", "flashrom", true), item("pacman", "flatpak", true)},
+			want: []apply.Step{
+				{Name: "pacman flashrom flatpak", Commands: [][]string{{"sudo", "pacman", "-Syu", "--needed", "--noconfirm", "flashrom", "flatpak"}}, Retry: []apply.Step{
+					{Name: "pacman flashrom", Commands: [][]string{{"sudo", "pacman", "-Su", "--needed", "--noconfirm", "flashrom"}}},
+					{Name: "pacman flatpak", Commands: [][]string{{"sudo", "pacman", "-Su", "--needed", "--noconfirm", "flatpak"}}},
+				}},
+				{Name: "aur balena-etcher", Commands: [][]string{{"paru", "-S", "--needed", "--noconfirm", "balena-etcher"}}},
+			},
+		},
+		{
 			name:  "one native package: -Syu with it, no retry",
 			items: []plan.Item{item("pacman", "flashrom", true), item("aur", "balena-etcher", false)},
 			want: []apply.Step{
