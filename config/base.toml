@@ -9,6 +9,6 @@ packages = ["unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatp
 flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
 
 # Scripts in scripts/ (<name>.<distro>.sh wins over <name>.sh), run in this order.
-# fish-shell goes first: it needs only fish (from packages) and sudo, which is
-# still fresh from the package step before the long downloads below.
+# fish-shell is placed first so any sudo prompt happens early, before the long
+# downloads.
 scripts = ["fish-shell", "fnm", "node", "codegraph", "herdr", "gentle-ai"]
