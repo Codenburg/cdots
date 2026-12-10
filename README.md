@@ -40,7 +40,12 @@ cd ~/cdots                                # your checkout
 ./cdots apply --dry-run                   # ok / install / link / replace per item, changes nothing
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
 ./cdots apply                             # install what's missing, link dotfiles
+./cdots help                              # usage
 ```
+
+`--dir DIR` (accepted by `info` and `apply`) points cdots at a checkout; by
+default it uses the executable's directory when that holds `config/base.toml`,
+else the current directory.
 
 Plan statuses: `ok` already there; `install` missing, will be installed;
 `link` dotfile target missing, will be symlinked; `replace` something else is
@@ -138,7 +143,12 @@ A file already at the target is moved to
   (`fish-shell` adds fish to `/etc/shells` if needed and runs `chsh`, or
   `usermod` where `chsh` is missing, only when your shell isn't fish yet).
   `paru` runs as you.
-- Flatpaks are installed per user (`flatpak install --user`), no sudo.
+- Refuses to run as root (except with `--dry-run`). Before the first step that
+  needs sudo it runs `sudo -v` once; if that fails, every sudo step is skipped
+  and counted as failed, while the other steps still run.
+- Flatpaks are installed per user (`flatpak install --user`), no sudo. The
+  Flathub remote is first added per user when missing
+  (`flatpak remote-add --user --if-not-exists flathub ...`).
 - A failed step prints an error and the run continues. Failures are listed at
   the end and the exit code is non-zero.
 - Package metadata is refreshed before installing, and only when something
@@ -154,3 +164,10 @@ A file already at the target is moved to
     refreshing again (pacman retries use `-Su`).
 - Re-running only does what is missing; when nothing is missing, no package
   manager runs and nothing is upgraded.
+
+## Development
+
+```sh
+go test ./...          # run tests
+go build -o cdots .    # rebuild the binary
+```
