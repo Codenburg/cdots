@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Codenburg/cdots/internal/plan"
 )
@@ -29,32 +30,29 @@ var (
 	boldStyle   = lipgloss.NewStyle().Foreground(text).Bold(true)
 	frameStyle  = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(accent).Padding(0, 1)
 	boxStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(dim).Padding(0, 1)
+
+	logoText             = strings.TrimRight(logo, "\n")
+	logoWidth, logoLines = lipgloss.Width(logoText), lipgloss.Height(logoText)
 )
 
 const description = "Installs software, links dotfiles."
 
 // View implements tea.Model.
 func (m Model) View() tea.View {
-	var body, hints string
+	footer := m.footer()
+	avail := max(m.innerHeight()-lipgloss.Height(footer), 1)
+	var body string
 	switch m.screen {
 	case screenProfiles:
 		body = m.viewProfiles()
-		hints = helpView(keys.Up, keys.Down, keys.Toggle, keys.Save, keys.Back)
 	case screenApply:
-		body = m.viewApply()
-		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply everything"))
-		hints = helpView(applyKey, keys.Refresh, scrollKey, keys.Back, keys.Quit)
+		body = m.viewApply(avail)
 	default:
-		body = m.viewMain()
-		hints = helpView(keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Quit)
+		body = m.viewMain(avail)
 	}
-	footer := hints
-	if m.status != "" {
-		footer = accentStyle.Render(m.status) + "\n" + hints
-	}
-	inner := m.innerHeight() - lipgloss.Height(footer)
-	body = lipgloss.NewStyle().Height(max(inner, 0)).MaxHeight(max(inner, 0)).Render(body)
-	content := lipgloss.NewStyle().Width(m.innerWidth()).Render(body + "\n" + footer)
+	body = clip(body, avail)
+	content := lipgloss.NewStyle().Width(m.innerWidth()).Height(m.innerHeight()).
+		Render(body + strings.Repeat("\n", avail-lipgloss.Height(body)+1) + footer)
 
 	v := tea.NewView(frameStyle.Render(content))
 	v.AltScreen = true
@@ -62,87 +60,225 @@ func (m Model) View() tea.View {
 	return v
 }
 
-var scrollKey = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "scroll"))
-
-func helpView(bindings ...key.Binding) string {
+// footer is the status line (when any) and the key hints, wrapped.
+func (m Model) footer() string {
+	var bindings []key.Binding
+	switch m.screen {
+	case screenProfiles:
+		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle, keys.Save, keys.Back}
+	case screenApply:
+		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply everything"))
+		bindings = []key.Binding{applyKey, keys.Refresh, scrollKey, keys.Back, keys.Quit}
+	default:
+		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Quit}
+	}
 	h := help.New()
 	h.Styles.ShortKey = accentStyle
 	h.Styles.ShortDesc = dimStyle
 	h.Styles.ShortSeparator = dimStyle
-	return h.ShortHelpView(bindings)
+	hints := ansi.Wrap(h.ShortHelpView(bindings), m.innerWidth(), "")
+	if m.status == "" {
+		return hints
+	}
+	return wrapped("", []string{m.status}, m.innerWidth(), accentStyle) + "\n" + hints
 }
+
+var scrollKey = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "scroll"))
 
 // innerWidth and innerHeight are the space inside the frame's border and padding.
 func (m Model) innerWidth() int  { return max(m.width-4, 20) }
 func (m Model) innerHeight() int { return max(m.height-2, 5) }
 
-func (m Model) viewMain() string {
-	left := strings.Join([]string{
-		titleStyle.Render("cdots") + " " + dimStyle.Render(m.env.Version),
-		dimStyle.Render(description),
-	}, "\n")
-	if m.innerHeight() >= lipgloss.Height(logo)+10 {
-		left = accentStyle.Render(strings.TrimRight(logo, "\n")) + "\n\n" + left
+// wrapItems lays items out as a comma-separated list in lines of at most
+// width cells, breaking between items; an item longer than a line is broken
+// at '/', '-' or spaces, or anywhere when it must.
+func wrapItems(items []string, width int) []string {
+	width = max(width, 1)
+	var lines []string
+	cur := ""
+	for i, item := range items {
+		tok := item
+		if i < len(items)-1 {
+			tok += ","
+		}
+		if cur != "" && lipgloss.Width(cur)+1+lipgloss.Width(tok) <= width {
+			cur += " " + tok
+			continue
+		}
+		if cur != "" {
+			lines = append(lines, cur)
+		}
+		parts := strings.Split(ansi.Wrap(tok, width, "/-"), "\n")
+		lines = append(lines, parts[:len(parts)-1]...)
+		cur = parts[len(parts)-1]
 	}
-
-	right := m.systemBox() + "\n\n" + m.menuView()
-	if lipgloss.Width(left)+4+lipgloss.Width(right) > m.innerWidth() {
-		return left + "\n\n" + right
+	if cur != "" || len(lines) == 0 {
+		lines = append(lines, cur)
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+	return lines
 }
 
-func (m Model) systemBox() string {
+// wrapped renders items (see wrapItems) in style after prefix, with the
+// following lines indented under the first item.
+func wrapped(prefix string, items []string, width int, style lipgloss.Style) string {
+	indent := lipgloss.Width(prefix)
+	lines := wrapItems(items, width-indent)
+	for i, l := range lines {
+		lead := prefix
+		if i > 0 {
+			lead = strings.Repeat(" ", indent)
+		}
+		lines[i] = lead + style.Render(l)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// clip keeps at most height lines, replacing the last kept one with "…"
+// when something is cut.
+func clip(s string, height int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= height {
+		return s
+	}
+	return strings.Join(append(lines[:max(height-1, 0)], dimStyle.Render("…")), "\n")
+}
+
+// mainLayout is how the main screen fits the terminal.
+type mainLayout int
+
+const (
+	layoutLogo    mainLayout = iota // logo and title left, system box and menu right
+	layoutStacked                   // title, system box and menu stacked, no logo
+	layoutTight                     // system box and menu only
+	layoutCompact                   // one-line system summary and menu
+)
+
+// pickMainLayout picks the richest layout that fits width x height, given
+// the size of the right column (system box and menu).
+// The logo only shows beside the right column, so a short or narrow
+// terminal never loses the menu to it.
+func pickMainLayout(width, height, rightWidth, rightHeight int) mainLayout {
+	const title = 2 // version line and description
+	switch {
+	case width >= logoWidth+4+rightWidth && height >= max(logoLines+1+title, rightHeight):
+		return layoutLogo
+	case height >= title+1+rightHeight:
+		return layoutStacked
+	case height >= rightHeight:
+		return layoutTight
+	}
+	return layoutCompact
+}
+
+func (m Model) viewMain(avail int) string {
+	width := m.innerWidth()
+	title := titleStyle.Render("cdots") + " " + dimStyle.Render(m.env.Version) + "\n" + dimStyle.Render(description)
+	box, menuView := m.systemBox(width), m.menuView(width)
+	right := box + "\n\n" + menuView
+
+	switch pickMainLayout(width, avail, lipgloss.Width(right), lipgloss.Height(right)) {
+	case layoutLogo:
+		left := accentStyle.Render(logoText) + "\n\n" + title
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+	case layoutStacked:
+		return titleStyle.Render("cdots") + " " + wrapped("", []string{m.env.Version}, width-6, dimStyle) + "\n" +
+			wrapped("", []string{description}, width, dimStyle) + "\n\n" + right
+	case layoutTight:
+		return right
+	}
+	// The menu always shows (titles only when even that is too tall); the
+	// system summary gets what is left above it.
+	if lipgloss.Height(menuView) > avail {
+		menuView = m.menuView(0)
+	}
+	if room := avail - lipgloss.Height(menuView) - 1; room > 0 {
+		return clip(m.systemLine(width), room) + "\n\n" + menuView
+	}
+	return menuView
+}
+
+// systemRows are the "Detected system" rows.
+func (m Model) systemRows() [][2]string {
 	s := m.sys
 	distro := s.Distro
 	if s.Base != "" {
-		distro += dimStyle.Render(" (" + s.Base + " based)")
+		distro += " (" + s.Base + " based)"
 	}
-	host := s.Host
+	host := s.Host + " (no host file)"
 	if s.HostFile != "" {
-		host += dimStyle.Render(" (" + s.HostFile + ")")
-	} else {
-		host += dimStyle.Render(" (no host file)")
+		host = s.Host + " (" + s.HostFile + ")"
 	}
-	roles := rolesText(s.Roles)
 	check := "✓ " + s.Check
 	if !s.CheckOK {
 		check = "✗ " + s.Check
 	}
-	rows := [][2]string{
+	return [][2]string{
 		{"distro", distro},
 		{"managers", joinComma(s.Managers)},
 		{"kernel", s.Kernel},
 		{"host", host},
-		{"roles", roles},
+		{"roles", rolesText(s.Roles)},
 		{"check", check},
 	}
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("Detected system"))
-	for _, r := range rows {
-		fmt.Fprintf(&b, "\n%s %s", dimStyle.Render(fmt.Sprintf("%-9s", r[0])), textStyle.Render(r[1]))
-	}
-	return boxStyle.Render(b.String())
 }
 
-func (m Model) menuView() string {
+// systemBox draws the rows in a box no wider than width, wrapping values.
+func (m Model) systemBox(width int) string {
+	inner := width - 4 // box border and padding
+	lines := []string{titleStyle.Render("Detected system")}
+	for _, r := range m.systemRows() {
+		lines = append(lines, wrapped(dimStyle.Render(fmt.Sprintf("%-9s ", r[0])), []string{r[1]}, inner, textStyle))
+	}
+	return boxStyle.Render(strings.Join(lines, "\n"))
+}
+
+// systemLine is the system box squeezed into wrapped text, for short terminals.
+func (m Model) systemLine(width int) string {
+	var parts []string
+	for _, r := range m.systemRows() {
+		if r[1] != "" {
+			parts = append(parts, r[0]+": "+r[1])
+		}
+	}
+	return wrapped("", parts, width, dimStyle)
+}
+
+// menuView is one line per item (wrapped when narrow): title, then
+// description. A width of 0 leaves the descriptions out.
+func (m Model) menuView(width int) string {
+	titleWidth := 0
+	for _, it := range menu {
+		titleWidth = max(titleWidth, lipgloss.Width(it.title))
+	}
 	var lines []string
 	for i, it := range menu {
 		cursor := "  "
-		title := boldStyle.Render(it.title)
-		if it.disabled {
-			title = dimStyle.Render(it.title) + " " + accentStyle.Render("soon")
-		} else if i == m.menu {
+		title := boldStyle.Render(fmt.Sprintf("%-*s", titleWidth, it.title))
+		desc := it.desc
+		switch {
+		case it.disabled:
+			title = dimStyle.Render(fmt.Sprintf("%-*s", titleWidth, it.title))
+			desc = "soon · " + desc
+		case i == m.menu:
 			cursor = accentStyle.Render("› ")
-			title = titleStyle.Render(it.title)
+			title = titleStyle.Render(fmt.Sprintf("%-*s", titleWidth, it.title))
 		}
-		lines = append(lines, cursor+title, "  "+dimStyle.Render(it.desc))
+		if width == 0 {
+			if it.disabled {
+				title = dimStyle.Render(it.title) + " " + accentStyle.Render("soon")
+			}
+			lines = append(lines, cursor+title)
+			continue
+		}
+		lines = append(lines, wrapped(cursor+title+"  ", []string{desc}, width, dimStyle))
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (m Model) viewProfiles() string {
-	head := titleStyle.Render("Profiles") + "\n" + dimStyle.Render("Pick the roles of this machine; base always applies.") + "\n"
+	width := m.innerWidth()
+	head := titleStyle.Render("Profiles") + "\n" +
+		wrapped("", []string{"Pick the roles of this machine; base always applies."}, width, dimStyle) + "\n"
 
 	var list []string
 	for i, r := range m.env.Roles {
@@ -164,18 +300,19 @@ func (m Model) viewProfiles() string {
 	}
 	left := strings.Join(list, "\n")
 
-	width := max(m.innerWidth()-lipgloss.Width(left)-6, 30)
-	right := m.previewView(width)
-	return head + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+	// The preview goes beside the list when it has room, else under it.
+	if rest := width - lipgloss.Width(left) - 4; rest >= 30 {
+		return head + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", m.previewView(rest))
+	}
+	return head + "\n" + left + "\n\n" + m.previewView(width)
 }
 
 func (m Model) previewView(width int) string {
 	layers := append([]string{"base"}, m.chosen()...)
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("This machine gets") + " " + textStyle.Render(strings.Join(layers, " + ")))
+	lines := []string{wrapped(titleStyle.Render("This machine gets")+" ", []string{strings.Join(layers, " + ")}, width, textStyle)}
 	if m.previewErr != nil {
-		b.WriteString("\n\n" + boldStyle.Render("✗ "+m.previewErr.Error()))
-		return lipgloss.NewStyle().Width(width).Render(b.String())
+		lines = append(lines, "", wrapped("✗ ", []string{m.previewErr.Error()}, width, boldStyle))
+		return strings.Join(lines, "\n")
 	}
 	p := m.preview
 	for _, sec := range []struct {
@@ -187,65 +324,71 @@ func (m Model) previewView(width int) string {
 		if len(sec.items) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\n\n%s %s\n%s", boldStyle.Render(sec.name), dimStyle.Render(fmt.Sprintf("(%d)", len(sec.items))),
-			dimStyle.Width(width).Render(joinComma(sec.items)))
+		lines = append(lines, "", boldStyle.Render(sec.name)+" "+dimStyle.Render(fmt.Sprintf("(%d)", len(sec.items))),
+			wrapped("", sec.items, width, dimStyle))
 	}
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
-func (m Model) viewApply() string {
-	return m.applyHeader() + "\n" + m.view.View()
+func (m Model) viewApply(avail int) string {
+	header := m.applyHeader()
+	v := m.view
+	v.SetWidth(m.innerWidth())
+	v.SetHeight(max(avail-lipgloss.Height(header)-2, 1))
+	return header + "\n\n" + v.View()
 }
 
 func (m Model) applyHeader() string {
+	width := m.innerWidth()
 	head := titleStyle.Render("Apply setup") + "\n" +
-		dimStyle.Render("Apply everything: install what is missing, link dotfiles, remove stale links.") + "\n\n"
+		wrapped("", []string{"Apply everything: install what is missing, link dotfiles, remove stale links."}, width, dimStyle) + "\n\n"
 	switch {
 	case m.loading:
-		return head + textStyle.Render("Probing this machine…") + "\n"
+		return head + textStyle.Render("Probing this machine…")
 	case m.planErr != nil:
-		return head + boldStyle.Render("✗ "+m.planErr.Error()) + "\n"
+		return head + wrapped("✗ ", []string{m.planErr.Error()}, width, boldStyle)
 	case m.plan != nil:
 		todo := pending(m.plan.Items)
 		summary := fmt.Sprintf("%d to do, %d ok", todo, len(m.plan.Items)-todo)
 		if todo == 0 {
 			summary = "Everything is in place; applying again changes nothing."
 		}
-		return head + textStyle.Render(summary) + "   " + accentStyle.Render("[ enter: Apply everything ]") + "\n"
+		return head + wrapped("", []string{summary + "   " + accentStyle.Render("[ enter: Apply everything ]")}, width, textStyle)
 	}
-	return head
+	return strings.TrimRight(head, "\n")
 }
 
-// refreshPlanView sizes the plan viewport and fills it from the plan.
+// refreshPlanView sizes the plan viewport and fills it from the plan,
+// wrapped to the width.
 func (m *Model) refreshPlanView() {
-	m.view.SetWidth(m.innerWidth())
-	// Header, footer (status and hints) and the blank lines around them.
-	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.applyHeader())-4, 3))
+	width := m.innerWidth()
+	m.view.SetWidth(width)
+	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.footer())-lipgloss.Height(m.applyHeader())-2, 1))
 	if m.plan == nil {
 		m.view.SetContent("")
 		return
 	}
-	var b strings.Builder
+	var lines []string
 	if m.warn != "" {
-		b.WriteString(dimStyle.Width(m.innerWidth()).Render(strings.TrimSpace(m.warn)) + "\n\n")
+		lines = append(lines, wrapped("", []string{strings.TrimSpace(m.warn)}, width, dimStyle), "")
 	}
 	for _, g := range groupPlan(*m.plan) {
 		todo := pending(g.items)
-		fmt.Fprintf(&b, "%s %s\n", titleStyle.Render(g.title), dimStyle.Render(fmt.Sprintf("(%d to do, %d total)", todo, len(g.items))))
+		lines = append(lines, wrapped(titleStyle.Render(g.title)+" ", []string{fmt.Sprintf("(%d to do, %d total)", todo, len(g.items))}, width, dimStyle))
 		var ok []string
 		for _, it := range g.items {
 			if it.Status == plan.StatusOK {
 				ok = append(ok, it.Name)
 				continue
 			}
-			fmt.Fprintf(&b, "  %s %s\n", accentStyle.Render(fmt.Sprintf("%-7s", it.Status)), textStyle.Render(it.Name))
+			lines = append(lines, wrapped("  "+accentStyle.Render(fmt.Sprintf("%-7s", it.Status))+" ", []string{it.Name}, width, textStyle))
 		}
 		if len(ok) > 0 {
-			b.WriteString(dimStyle.Width(m.innerWidth()).Render("  ok: "+joinComma(ok)) + "\n")
+			lines = append(lines, wrapped(dimStyle.Render("  ok: "), ok, width, dimStyle))
 		}
-		b.WriteString("\n")
+		lines = append(lines, "")
 	}
-	m.view.SetContent(strings.TrimRight(b.String(), "\n"))
+	m.view.SetContent(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
 }
 
 func contains(items []string, s string) bool {

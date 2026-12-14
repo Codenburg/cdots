@@ -81,7 +81,10 @@ layer over the same config, plan and apply code:
   the plan is rebuilt.
 
 Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
-`enter` to select, `esc` to go back, `q` to quit.
+`enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal
+width. The logo needs about 105x33; on a smaller terminal it is hidden and the
+main screen shrinks (title, then the system box, then the menu descriptions
+go) so the menu always stays visible.
 
 ## Layout
 
