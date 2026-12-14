@@ -1,0 +1,366 @@
+// Package tui is the interactive front end of cdots: a thin Bubble Tea layer
+// over the config, roles, plan and apply code. All I/O comes in through Env,
+// so the model's state changes can be tested without a terminal.
+package tui
+
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/Codenburg/cdots/internal/plan"
+)
+
+// System is what the main screen shows in its "Detected system" box.
+type System struct {
+	Distro   string   // cdots distro name: cachyos, fedora, mint
+	Base     string   // what the distro is based on ("" when nothing)
+	Managers []string // package managers found on this machine
+	Kernel   string
+	Host     string
+	HostFile string   // host file, relative to the repo ("" when none)
+	Roles    []string // roles the host file picks
+	Check    string   // result of a quick check (config and dotfiles)
+	CheckOK  bool
+	Err      error // the config could not be loaded
+}
+
+// Preview is what the machine gets for a set of roles.
+type Preview struct {
+	Packages []string
+	AUR      []string
+	Flatpaks []string
+	Scripts  []string
+	Dotfiles []string // ~/... targets
+}
+
+// Env is everything the TUI needs from the rest of cdots.
+type Env struct {
+	Version   string                                       // e.g. "dev (main @ 0d6b3f5)"
+	Roles     []string                                     // roles the repo defines
+	Detect    func() System                                // reads the machine and the host config
+	Preview   func(roles []string) (Preview, error)        // base plus roles, no probing
+	Save      func(roles []string) error                   // writes roles to the host file
+	Plan      func() (p plan.Plan, warn string, err error) // probes and builds the plan
+	ApplyArgv []string                                     // the `cdots apply` command to run
+}
+
+type screen int
+
+const (
+	screenMain screen = iota
+	screenProfiles
+	screenApply
+)
+
+// menuItem is one entry of the main menu.
+type menuItem struct {
+	title, desc string
+	disabled    bool
+}
+
+var menu = []menuItem{
+	{title: "Apply setup", desc: "install what is missing and link dotfiles"},
+	{title: "Profiles", desc: "pick the roles of this machine"},
+	{title: "Display", desc: "monitors and scaling", disabled: true},
+	{title: "Benchmarks", desc: "measure this machine", disabled: true},
+	{title: "Quit", desc: "leave cdots"},
+}
+
+const (
+	menuApply = iota
+	menuProfiles
+	menuDisplay
+	menuBenchmarks
+	menuQuit
+)
+
+// Messages from commands.
+type (
+	planMsg struct {
+		plan plan.Plan
+		warn string
+		err  error
+	}
+	applyDoneMsg struct{ err error }
+)
+
+var keys = struct {
+	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles key.Binding
+}{
+	Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
+	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
+	Enter:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
+	Toggle:   key.NewBinding(key.WithKeys("space", "x"), key.WithHelp("space", "toggle")),
+	Save:     key.NewBinding(key.WithKeys("enter", "s"), key.WithHelp("enter", "save and apply")),
+	Back:     key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
+	Quit:     key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
+	Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
+	Apply:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "apply")),
+	Profiles: key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "profiles")),
+}
+
+// Model is the TUI state.
+type Model struct {
+	env           Env
+	sys           System
+	screen        screen
+	width, height int
+	status        string // one-line message in the footer
+
+	menu int // main menu cursor
+
+	cursor     int             // profiles cursor
+	selected   map[string]bool // profiles selection
+	preview    Preview
+	previewErr error
+
+	loading bool // apply: the plan is being built
+	plan    *plan.Plan
+	warn    string
+	planErr error
+	view    viewport.Model
+}
+
+// New returns the main screen with the detected system.
+func New(env Env) Model {
+	return Model{env: env, sys: env.Detect(), view: viewport.New(), width: 100, height: 40}
+}
+
+// Init implements tea.Model.
+func (m Model) Init() tea.Cmd { return nil }
+
+// Update implements tea.Model.
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.refreshPlanView()
+		return m, nil
+	case planMsg:
+		m.loading = false
+		m.plan, m.warn, m.planErr = &msg.plan, msg.warn, msg.err
+		if msg.err != nil {
+			m.plan = nil
+		}
+		m.refreshPlanView()
+		m.view.GotoTop()
+		return m, nil
+	case applyDoneMsg:
+		m.sys = m.env.Detect()
+		if msg.err != nil {
+			m.status = "apply failed: " + msg.err.Error()
+		} else {
+			m.status = "apply finished"
+		}
+		return m.openApply()
+	case tea.KeyPressMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		switch m.screen {
+		case screenMain:
+			return m.updateMain(msg)
+		case screenProfiles:
+			return m.updateProfiles(msg)
+		case screenApply:
+			return m.updateApply(msg)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, keys.Up):
+		m.menu = step(m.menu, -1)
+	case key.Matches(msg, keys.Down):
+		m.menu = step(m.menu, +1)
+	case key.Matches(msg, keys.Quit):
+		return m, tea.Quit
+	case key.Matches(msg, keys.Apply):
+		m.status = ""
+		return m.openApply()
+	case key.Matches(msg, keys.Profiles):
+		return m.openProfiles(), nil
+	case key.Matches(msg, keys.Enter):
+		switch m.menu {
+		case menuApply:
+			m.status = ""
+			return m.openApply()
+		case menuProfiles:
+			return m.openProfiles(), nil
+		case menuQuit:
+			return m, tea.Quit
+		}
+	}
+	return m, nil
+}
+
+// step moves the menu cursor by dir, skipping disabled items and stopping at
+// the ends.
+func step(cur, dir int) int {
+	for i := cur + dir; i >= 0 && i < len(menu); i += dir {
+		if !menu[i].disabled {
+			return i
+		}
+	}
+	return cur
+}
+
+func (m Model) openProfiles() Model {
+	m.screen = screenProfiles
+	m.cursor = 0
+	m.selected = map[string]bool{}
+	for _, r := range m.sys.Roles {
+		m.selected[r] = true
+	}
+	m.updatePreview()
+	return m
+}
+
+// chosen returns the selected roles in the repo's role order.
+func (m Model) chosen() []string {
+	roles := []string{}
+	for _, r := range m.env.Roles {
+		if m.selected[r] {
+			roles = append(roles, r)
+		}
+	}
+	return roles
+}
+
+func (m *Model) updatePreview() {
+	m.preview, m.previewErr = m.env.Preview(m.chosen())
+}
+
+func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, keys.Up):
+		m.cursor = max(m.cursor-1, 0)
+	case key.Matches(msg, keys.Down):
+		m.cursor = min(m.cursor+1, len(m.env.Roles)-1)
+	case key.Matches(msg, keys.Toggle):
+		if len(m.env.Roles) > 0 {
+			r := m.env.Roles[m.cursor]
+			m.selected[r] = !m.selected[r]
+			m.updatePreview()
+		}
+	case key.Matches(msg, keys.Save):
+		if m.previewErr != nil {
+			m.status = "not saved: " + m.previewErr.Error()
+			return m, nil
+		}
+		roles := m.chosen()
+		if err := m.env.Save(roles); err != nil {
+			m.status = "save failed: " + err.Error()
+			return m, nil
+		}
+		m.sys = m.env.Detect()
+		m.status = "roles saved to " + m.sys.HostFile + ": " + rolesText(roles)
+		return m.openApply()
+	case key.Matches(msg, keys.Back):
+		m.screen = screenMain
+		m.status = ""
+	case key.Matches(msg, keys.Quit):
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+// openApply shows the Apply setup screen and starts building the plan.
+func (m Model) openApply() (Model, tea.Cmd) {
+	m.screen = screenApply
+	m.loading = true
+	m.plan, m.warn, m.planErr = nil, "", nil
+	m.refreshPlanView()
+	planFn := m.env.Plan
+	return m, func() tea.Msg {
+		p, warn, err := planFn()
+		return planMsg{plan: p, warn: warn, err: err}
+	}
+}
+
+func (m Model) updateApply(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, keys.Back):
+		m.screen = screenMain
+		m.status = ""
+		return m, nil
+	case key.Matches(msg, keys.Quit):
+		return m, tea.Quit
+	case key.Matches(msg, keys.Refresh):
+		if !m.loading {
+			return m.openApply()
+		}
+	case key.Matches(msg, keys.Enter):
+		if m.loading || m.plan == nil {
+			return m, nil
+		}
+		return m, tea.Exec(newApplyCommand(m.env.ApplyArgv), func(err error) tea.Msg { return applyDoneMsg{err: err} })
+	default:
+		var cmd tea.Cmd
+		m.view, cmd = m.view.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+// group is one section of the plan on the Apply setup screen.
+type group struct {
+	title string
+	items []plan.Item
+}
+
+// groupPlan sorts the plan's items into sections: the native package
+// manager, AUR, Flatpak (the Flathub remote too), scripts and dotfiles, in
+// that order, each keeping the plan's order. Empty sections are left out.
+func groupPlan(p plan.Plan) []group {
+	titles := []string{"", "AUR (paru)", "Flatpak", "Scripts", "Dotfiles"}
+	sections := make([][]plan.Item, len(titles))
+	for _, it := range p.Items {
+		i := 0
+		switch it.Kind {
+		case "aur":
+			i = 1
+		case "remote", "flatpak":
+			i = 2
+		case "script":
+			i = 3
+		case "link":
+			i = 4
+		default:
+			titles[0] = "Packages (" + it.Kind + ")"
+		}
+		sections[i] = append(sections[i], it)
+	}
+	var groups []group
+	for i, items := range sections {
+		if len(items) > 0 {
+			groups = append(groups, group{title: titles[i], items: items})
+		}
+	}
+	return groups
+}
+
+// pending counts the items that are not ok.
+func pending(items []plan.Item) int {
+	n := 0
+	for _, it := range items {
+		if it.Status != plan.StatusOK {
+			n++
+		}
+	}
+	return n
+}
+
+func rolesText(roles []string) string {
+	if len(roles) == 0 {
+		return "none (base only)"
+	}
+	return joinComma(roles)
+}
+
+func joinComma(items []string) string { return strings.Join(items, ", ") }

@@ -60,5 +60,6 @@ if [ -z "$repo" ]; then
 fi
 
 cd "$repo"
-CGO_ENABLED=0 go build -o cdots .
+# GOTOOLCHAIN=auto: an older distro go (Fedora pins local) fetches the go.mod toolchain.
+CGO_ENABLED=0 GOTOOLCHAIN=auto go build -o cdots .
 exec ./cdots apply "$@"

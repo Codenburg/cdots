@@ -22,6 +22,10 @@ import (
 const usage = `cdots sets up this machine: installs software and links dotfiles.
 
 Usage:
+  cdots
+        In a terminal, open the interactive TUI: detected system, Profiles
+        (pick the roles saved in the host file) and Apply setup (the plan,
+        then cdots apply in the normal terminal).
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.
@@ -55,6 +59,9 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
+		if isTerminal(os.Stdin) && isTerminal(os.Stdout) {
+			return runTUI()
+		}
 		return errors.New("missing command\n\n" + usage)
 	}
 	switch args[0] {
@@ -130,31 +137,11 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		return errors.New("apply: do not run cdots as root; run it as your normal user (it calls sudo itself for the system package manager)")
 	}
 
-	cfg, detected, err := loadConfig(*dirFlag, *distroFlag)
+	st, err := prepare(*dirFlag, *distroFlag, stderr)
 	if err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	links, err := dotfiles.List(cfg.Dir, append([]string{"base"}, cfg.Roles...))
-	if err != nil {
-		return err
-	}
-	var facts *plan.Facts // nil previews another distro: nothing is probed
-	if cfg.Distro == detected {
-		if facts, err = probe.Run(cfg, stderr); err != nil {
-			return err
-		}
-		facts.Links = dotfiles.Inspect(home, links)
-		facts.Stale = dotfiles.Stale(cfg.Dir, home, links)
-	}
-	p, err := plan.Build(cfg, links, facts)
-	if err != nil {
-		return err
-	}
-	p.Profile = profileName(cfg) // same as cdots info
+	cfg, home, links, facts, p := st.cfg, st.home, st.links, st.facts, st.plan
 	if err := plan.Render(stdout, p); err != nil {
 		return err
 	}
@@ -191,6 +178,46 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
 	return nil
+}
+
+// prepared is what cdots apply needs once the machine has been probed.
+type prepared struct {
+	cfg   *config.Config
+	home  string
+	links []dotfiles.Link
+	facts *plan.Facts // nil when previewing another distro
+	plan  plan.Plan
+}
+
+// prepare loads the config, probes this machine (unless distro previews
+// another one; probe warnings go to warn) and builds the plan.
+func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
+	cfg, detected, err := loadConfig(dirFlag, distro)
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	links, err := dotfiles.List(cfg.Dir, append([]string{"base"}, cfg.Roles...))
+	if err != nil {
+		return nil, err
+	}
+	var facts *plan.Facts // nil previews another distro: nothing is probed
+	if cfg.Distro == detected {
+		if facts, err = probe.Run(cfg, warn); err != nil {
+			return nil, err
+		}
+		facts.Links = dotfiles.Inspect(home, links)
+		facts.Stale = dotfiles.Stale(cfg.Dir, home, links)
+	}
+	p, err := plan.Build(cfg, links, facts)
+	if err != nil {
+		return nil, err
+	}
+	p.Profile = profileName(cfg) // same as cdots info
+	return &prepared{cfg: cfg, home: home, links: links, facts: facts, plan: p}, nil
 }
 
 // profileName shows the host profile file relative to the repo dir, or "none".

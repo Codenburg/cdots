@@ -24,7 +24,8 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 
 `bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
 it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` inside
-that checkout and runs `./cdots apply`. Arguments are passed on:
+that checkout (fetching the Go toolchain `go.mod` asks for when the distro's
+is older) and runs `./cdots apply`. Arguments are passed on:
 `sh bootstrap.sh --dry-run` makes cdots only print the plan, but bootstrap
 itself still installs missing `git`/`go`, clones and builds first.
 On CachyOS, the first bootstrap (when `git`/`go` are missing) and any apply
@@ -36,6 +37,7 @@ from there (rebuild with `go build -o cdots .` after pulling):
 
 ```sh
 cd ~/cdots                                # your checkout
+./cdots                                   # interactive TUI (see below)
 ./cdots info                              # distro, host, profile, merged lists
 ./cdots apply --dry-run                   # ok / install / link / replace / unlink per item, changes nothing
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
@@ -55,6 +57,30 @@ symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed.
 `--distro` only works with `--dry-run`: it previews another distro's plan from
 this machine without probing anything.
 
+## TUI
+
+`./cdots` with no arguments, in a terminal, opens the TUI (without a terminal,
+for example in a pipe, it prints the usage and exits 1 as before). It is a thin
+layer over the same config, plan and apply code:
+
+- **Main screen**: version (`dev (branch @ commit)` from the checkout), the
+  detected system (distro and its base, package managers, kernel, host and
+  host file, roles, and a quick check: config loads, dotfiles linked, stale
+  links) and the menu. Display and Benchmarks are placeholders ("soon").
+- **Profiles**: tick the roles (`space`); the right side previews what the
+  machine gets, base plus the ticked roles (packages, AUR, Flatpaks, scripts,
+  dotfiles). `enter` writes `roles = [...]` to
+  `config/hosts/<hostname>.toml` (created if missing; an existing file keeps
+  everything else, comments included) and opens Apply setup.
+- **Apply setup**: probes the machine and shows the plan grouped by package
+  manager, AUR, Flatpak, scripts and dotfiles. `enter` (Apply everything)
+  suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
+  so sudo, pacman and paru can prompt; press Enter afterwards to return, and
+  the plan is rebuilt.
+
+Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
+`enter` to select, `esc` to go back, `q` to quit.
+
 ## Layout
 
 ```
@@ -68,6 +94,7 @@ scripts/<name>[.<distro>].sh   software that doesn't come from a repo
 home/base/                     dotfiles for every machine, mirrors $HOME
 home/<role>/                   dotfiles for one role, mirrors $HOME
 bootstrap.sh                   fresh-machine entry point
+internal/tui/                  the TUI (Bubble Tea v2) and its embedded logo
 ```
 
 ## Config format
@@ -203,3 +230,7 @@ whose destination is inside `<repo>/home/`; nothing else is touched.
 go test ./...          # run tests
 go build -o cdots .    # rebuild the binary
 ```
+
+`go.mod` needs Go 1.26 (the Charm v2 libraries). `bootstrap.sh` builds with
+`GOTOOLCHAIN=auto`, so an older distro `go` (1.21+) downloads that toolchain
+on the first build; do the same when rebuilding by hand on such a distro.
