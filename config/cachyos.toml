@@ -1,22 +1,16 @@
 # CachyOS only: names and sources that differ from other distros.
+# Top level: base items. [<role>] tables: that role's items, used only when
+# the host file picks the role.
 
 # Native packages from the pacman sync repos.
-packages = [
-  "curl",
-  "paru",
-  "github-cli",
-  "go",
-  "python",
-  "brave-bin",
-  "zed",
-  "ttf-jetbrains-mono-nerd",
-  "localsend",
-  "obsidian",
-]
+packages = ["curl", "paru"]
 
-# AUR packages, installed with paru. This key exists only for CachyOS.
+[desktop]
+packages = ["brave-bin", "ttf-jetbrains-mono-nerd", "localsend", "obsidian"]
+# AUR packages, installed with paru. This key works only on CachyOS.
 aur = ["balena-etcher"]
 
-# Scripts after the base ones. gentle-shell stays last: base + distro + host
-# is the run order.
+[develop]
+packages = ["github-cli", "go", "python", "zed"]
+# gentle-shell runs last: it comes after the develop role's scripts.
 scripts = ["gentle-shell"]

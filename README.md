@@ -58,12 +58,14 @@ this machine without probing anything.
 
 ```
 config/base.toml               every machine
-config/cachyos.toml            per distro: names/sources that differ
-config/fedora.toml
+config/roles/<role>.toml       per role: desktop, develop, server (empty)
+config/cachyos.toml            per distro: names/sources that differ,
+config/fedora.toml               top level for base, [<role>] tables per role
 config/mint.toml
-config/hosts/<hostname>.toml   per host, optional
+config/hosts/<hostname>.toml   per host, optional: picks the roles
 scripts/<name>[.<distro>].sh   software that doesn't come from a repo
-home/                          dotfiles, mirrors $HOME
+home/base/                     dotfiles for every machine, mirrors $HOME
+home/<role>/                   dotfiles for one role, mirrors $HOME
 bootstrap.sh                   fresh-machine entry point
 ```
 
@@ -75,33 +77,53 @@ bootstrap.sh                   fresh-machine entry point
 | `flatpaks` | every level            | Flathub app IDs, installed per user             |
 | `scripts`  | every level            | script names from `scripts/`, run in order      |
 | `aur`      | CachyOS only           | AUR packages, installed with `paru`             |
-| `skip`     | host files only        | drop inherited items from base and distro lists |
+| `roles`    | host files only        | roles to apply, from `config/roles/`            |
+| `skip`     | host files only        | drop inherited items from the other levels      |
+| `[<role>]` | distro files only      | table with the list keys above, for that role   |
 
 ```toml
 # config/base.toml (complete): same package name on pacman, dnf and apt
-packages = ["unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
-flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
-scripts = ["fish-shell", "fnm", "node", "codegraph", "herdr", "gentle-ai"]
+packages = ["unzip", "git", "fish"]
+scripts  = ["fish-shell"]
 
-# config/cachyos.toml (trimmed)
-packages = ["curl", "paru", "github-cli", "go", "python", "brave-bin", "zed"]
+# config/roles/desktop.toml (complete)
+packages = ["alacritty", "keepassxc", "flashrom", "flatpak"]
+flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
+
+# config/roles/develop.toml (complete)
+scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]
+
+# config/cachyos.toml (complete, comments trimmed)
+packages = ["curl", "paru"]
+[desktop]
+packages = ["brave-bin", "ttf-jetbrains-mono-nerd", "localsend", "obsidian"]
 aur      = ["balena-etcher"]
+[develop]
+packages = ["github-cli", "go", "python", "zed"]
 scripts  = ["gentle-shell"]
 
-# config/hosts/moby-dick.toml (example; the real file has these commented out)
-packages = ["steam"]
-skip     = ["flashrom"]
+# config/hosts/moby-dick.toml
+roles = ["desktop", "develop"]
+# packages = ["steam"]
+# skip     = ["flashrom"]
 ```
 
 Rules:
 
-- **Merge**: base + distro + host, deduplicated, order kept, minus `skip`.
-  Script run order follows the same merge, so `gentle-shell` sits at the end
-  of each distro file to run last.
+- **Merge**: base, each role in the host file's `roles` order, the distro
+  file's top level, the distro file's `[<role>]` table for each of those
+  roles, then the host file; deduplicated, order kept, minus `skip`. Script
+  run order follows the same merge, so `gentle-shell` sits at the end of each
+  distro's `[develop]` table to run last.
 - **Host file**: `config/hosts/<hostname>.toml`, then the short hostname
-  (before the first dot). No file means no host profile.
-- **Errors**: unknown keys, a `skip` entry that matches nothing, a non-empty
-  `aur` list on Fedora or Mint, and a listed script with no file.
+  (before the first dot). No file means no host profile and no roles: only
+  base applies, and `cdots info` and the plan say so. Roles not picked by the
+  host are ignored, including their distro tables and `home/<role>/`.
+- **Errors**: unknown keys, `roles` or `skip` outside a host file, a role
+  with no `config/roles/<role>.toml` (or a name that isn't a plain name, or
+  `base`), a distro `[table]` that isn't a role, a `skip` entry that matches
+  nothing, a non-empty `aur` list on Fedora or Mint, and a listed script with
+  no file.
 
 ## Scripts
 
@@ -125,12 +147,14 @@ install() {                      # runs only when missing
 - `installed` has no side effects (no network, no sudo, no writes); it also
   runs in `--dry-run`.
 - `install` is non-interactive and never edits shell rc files. PATH and
-  shell setup live in the dotfiles (`home/.config/fish/`).
+  shell setup live in the dotfiles (`home/base/.config/fish/`, `home/develop/.config/fish/conf.d/`).
 
 ## Dotfiles
 
-`home/` mirrors `$HOME`. Each **file** gets its own symlink, for example
-`~/.config/fish/config.fish -> <repo>/home/.config/fish/config.fish`.
+`home/base/` and `home/<role>/` for each role the host picks mirror `$HOME`.
+Each **file** gets its own symlink, for example
+`~/.config/fish/config.fish -> <repo>/home/base/.config/fish/config.fish`.
+The same file in two of those dirs is an error.
 A file already at the target is moved to
 `${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/` first.
 

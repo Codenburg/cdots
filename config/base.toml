@@ -1,14 +1,13 @@
 # Every machine. Package names here must be the same on pacman, dnf and apt.
+# Merge order: base, each role the host file picks (config/roles/<role>.toml),
+# the distro file, its table for each picked role, then the host file.
 
 # Native packages, installed with the distro's package manager. All packages
 # install before any script runs, so the fnm installer finds unzip. curl is in
-# the CachyOS and Mint lists: Fedora always ships curl or curl-minimal.
-packages = ["unzip", "git", "fish", "alacritty", "keepassxc", "flashrom", "flatpak"]
+# the CachyOS and Mint files: Fedora always ships curl or curl-minimal.
+packages = ["unzip", "git", "fish"]
 
-# Flathub app IDs, installed per user.
-flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]
-
-# Scripts in scripts/ (<name>.<distro>.sh wins over <name>.sh), run in this order.
-# fish-shell is placed first so any sudo prompt happens early, before the long
+# Scripts in scripts/ (<name>.<distro>.sh wins over <name>.sh), run in merge
+# order. fish-shell is first so any sudo prompt happens early, before the long
 # downloads.
-scripts = ["fish-shell", "fnm", "node", "codegraph", "herdr", "gentle-ai"]
+scripts = ["fish-shell"]

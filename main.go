@@ -23,13 +23,15 @@ const usage = `cdots sets up this machine: installs software and links dotfiles.
 
 Usage:
   cdots info [--dir DIR]
-        Show the detected distro, host, profile, repo dir and merged lists.
+        Show the detected distro, host, profile, roles, repo dir and merged
+        lists.
   cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--dir DIR]
         Install what is missing and link dotfiles. Run it as your normal
         user: it calls sudo only for the system package manager. A failed
         step is reported, the rest still run, and the run exits 1 at the end;
         a failed batch package install is retried one name at a time.
-        Every file under home/ is symlinked to the same path under $HOME;
+        Every file under home/base/ and home/<role>/ (roles from the host
+        file) is symlinked to the same path under $HOME;
         whatever is already there first moves to
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
         --dry-run prints the plan
@@ -86,7 +88,8 @@ func runInfo(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	fmt.Fprintf(stdout, "distro:   %s\nhost:     %s\nprofile:  %s\nrepo dir: %s\n", cfg.Distro, cfg.Host, profileName(cfg), cfg.Dir)
+	fmt.Fprintf(stdout, "distro:   %s\nhost:     %s\nprofile:  %s\nroles:    %s\nrepo dir: %s\n",
+		cfg.Distro, cfg.Host, profileName(cfg), plan.RolesText(cfg.Profile != "", cfg.Host, cfg.Roles), cfg.Dir)
 	printList(stdout, "packages", cfg.Packages)
 	printList(stdout, "flatpaks", cfg.Flatpaks)
 	printList(stdout, "aur", cfg.AUR)
@@ -133,7 +136,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	links, err := dotfiles.List(cfg.Dir)
+	links, err := dotfiles.List(cfg.Dir, append([]string{"base"}, cfg.Roles...))
 	if err != nil {
 		return err
 	}

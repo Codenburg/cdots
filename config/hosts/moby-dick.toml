@@ -1,5 +1,7 @@
-# Host profile for moby-dick, picked by hostname. Same keys as the other
-# levels, plus skip, which drops inherited items from base and distro lists.
-#
+# Host profile for moby-dick, picked by hostname. roles picks the roles in
+# config/roles/; the other keys are the same as the other levels, plus skip,
+# which drops inherited items from base, role and distro lists.
+roles = ["desktop", "develop"]
+
 # packages = ["steam"]
 # skip     = ["flashrom"]

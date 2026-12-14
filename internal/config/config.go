@@ -19,25 +19,38 @@ type Script struct {
 	Path string
 }
 
-// Config is the merged configuration for one distro and host.
+// Config is the merged configuration for one distro, host and its roles.
 type Config struct {
 	Distro   string
 	Host     string
-	Profile  string // host profile file, or "" when the host has none
-	Dir      string // repo dir
+	Profile  string   // host profile file, or "" when the host has none
+	Roles    []string // roles the host file picks, in its order; never nil
+	Dir      string   // repo dir
 	Packages []string
 	Flatpaks []string
 	AUR      []string
 	Scripts  []Script
 }
 
-// layer is one config file. Skip is only accepted in host files.
+// kind is what a config file is; it decides which keys it accepts.
+type kind int
+
+const (
+	kindBase   kind = iota // base.toml and roles/<role>.toml: the item lists
+	kindDistro             // <distro>.toml: the item lists plus one table per role
+	kindHost               // hosts/<host>.toml: the item lists plus roles and skip
+)
+
+// layer is one config file (or one role table of a distro file).
 type layer struct {
 	Packages []string `toml:"packages"`
 	Flatpaks []string `toml:"flatpaks"`
 	Scripts  []string `toml:"scripts"`
 	AUR      []string `toml:"aur"`
-	Skip     []string `toml:"skip"`
+	Skip     []string `toml:"skip"`  // host files only
+	Roles    []string `toml:"roles"` // host files only
+
+	tables map[string]*layer // distro files only: role name -> its table
 }
 
 // FindDir picks the repo dir: flagDir if set, else the directory of the
@@ -67,31 +80,70 @@ func hasBase(dir string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// Load reads base, distro and optional host files from dir/config and merges them.
+// Load merges, in order: base, each role the host file picks, the distro
+// file's top level, the distro file's table for each picked role, and the
+// host file. A host without a host file gets no roles.
 func Load(dir, distro, host string) (*Config, error) {
-	base, err := readLayer(filepath.Join(dir, "config", "base.toml"), false)
+	conf := filepath.Join(dir, "config")
+	base, err := readLayer(filepath.Join(conf, "base.toml"), kindBase)
 	if err != nil {
 		return nil, err
 	}
-	dist, err := readLayer(filepath.Join(dir, "config", distro+".toml"), false)
+	dist, err := readLayer(filepath.Join(conf, distro+".toml"), kindDistro)
 	if err != nil {
 		return nil, err
 	}
-	layers := []*layer{base, dist}
+	names := make([]string, 0, len(dist.tables))
+	for name := range dist.tables {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if !validRole(name) {
+			return nil, fmt.Errorf("%s: [%s] is not a role: invalid role name %q", filepath.Join(conf, distro+".toml"), name, name)
+		}
+		if !isFile(roleFile(dir, name)) {
+			return nil, fmt.Errorf("%s: [%s] is not a role: missing %s", filepath.Join(conf, distro+".toml"), name, roleFile(dir, name))
+		}
+	}
 
-	cfg := &Config{Distro: distro, Host: host, Dir: dir}
+	cfg := &Config{Distro: distro, Host: host, Dir: dir, Roles: []string{}}
 	var hostLayer *layer
 	for _, name := range hostCandidates(host) {
-		path := filepath.Join(dir, "config", "hosts", name+".toml")
+		path := filepath.Join(conf, "hosts", name+".toml")
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if hostLayer, err = readLayer(path, true); err != nil {
+		if hostLayer, err = readLayer(path, kindHost); err != nil {
 			return nil, err
 		}
 		cfg.Profile = path
-		layers = append(layers, hostLayer)
+		cfg.Roles = dedupe(hostLayer.Roles)
 		break
+	}
+
+	layers := []*layer{base}
+	for _, role := range cfg.Roles {
+		if !validRole(role) {
+			return nil, fmt.Errorf("%s: invalid role name %q", cfg.Profile, role)
+		}
+		if !isFile(roleFile(dir, role)) {
+			return nil, fmt.Errorf("%s: role %q: missing required config file %s", cfg.Profile, role, roleFile(dir, role))
+		}
+		l, err := readLayer(roleFile(dir, role), kindBase)
+		if err != nil {
+			return nil, err
+		}
+		layers = append(layers, l)
+	}
+	layers = append(layers, dist)
+	for _, role := range cfg.Roles {
+		if t := dist.tables[role]; t != nil {
+			layers = append(layers, t)
+		}
+	}
+	if hostLayer != nil {
+		layers = append(layers, hostLayer)
 	}
 
 	var scripts []string
@@ -136,23 +188,78 @@ func Load(dir, distro, host string) (*Config, error) {
 	return cfg, nil
 }
 
-// readLayer decodes one config file, rejecting keys cdots does not know.
-func readLayer(path string, isHost bool) (*layer, error) {
-	var l layer
-	md, err := toml.DecodeFile(path, &l)
+func roleFile(dir, role string) string {
+	return filepath.Join(dir, "config", "roles", role+".toml")
+}
+
+// validRole accepts plain names only, so a role maps to one file and one
+// home/<role> dir. "base" is taken by home/base.
+func validRole(name string) bool {
+	return name != "" && name != "base" && !strings.ContainsAny(name, `/\.`)
+}
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
+}
+
+// listKeys are the keys every config file accepts.
+var listKeys = []string{"packages", "flatpaks", "scripts", "aur"}
+
+// readLayer decodes one config file, rejecting keys its kind does not accept.
+func readLayer(path string, k kind) (*layer, error) {
+	var raw map[string]toml.Primitive
+	md, err := toml.DecodeFile(path, &raw)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("missing required config file %s", path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if undecoded := md.Undecoded(); len(undecoded) > 0 {
-		return nil, fmt.Errorf("%s: unknown key %q", path, undecoded[0].String())
+	l := &layer{}
+	fields := map[string]*[]string{
+		"packages": &l.Packages, "flatpaks": &l.Flatpaks, "scripts": &l.Scripts, "aur": &l.AUR,
+		"skip": &l.Skip, "roles": &l.Roles,
 	}
-	if !isHost && md.IsDefined("skip") {
-		return nil, fmt.Errorf("%s: unknown key %q", path, "skip")
+	for _, key := range md.Keys() {
+		if len(key) != 1 {
+			continue // keys inside a role table are checked with their table
+		}
+		name := key[0]
+		switch {
+		case slices.Contains(listKeys, name) || (k == kindHost && (name == "skip" || name == "roles")):
+			if err := md.PrimitiveDecode(raw[name], fields[name]); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", path, name, err)
+			}
+		case k == kindDistro && md.Type(name) == "Hash":
+			t := &layer{}
+			tfields := map[string]*[]string{"packages": &t.Packages, "flatpaks": &t.Flatpaks, "scripts": &t.Scripts, "aur": &t.AUR}
+			var inner map[string]toml.Primitive
+			if err := md.PrimitiveDecode(raw[name], &inner); err != nil {
+				return nil, fmt.Errorf("%s: [%s]: %w", path, name, err)
+			}
+			subs := make([]string, 0, len(inner))
+			for sub := range inner {
+				subs = append(subs, sub)
+			}
+			slices.Sort(subs)
+			for _, sub := range subs {
+				if !slices.Contains(listKeys, sub) {
+					return nil, fmt.Errorf("%s: unknown key %q", path, name+"."+sub)
+				}
+				if err := md.PrimitiveDecode(inner[sub], tfields[sub]); err != nil {
+					return nil, fmt.Errorf("%s: %s.%s: %w", path, name, sub, err)
+				}
+			}
+			if l.tables == nil {
+				l.tables = map[string]*layer{}
+			}
+			l.tables[name] = t
+		default:
+			return nil, fmt.Errorf("%s: unknown key %q", path, name)
+		}
 	}
-	return &l, nil
+	return l, nil
 }
 
 // hostCandidates returns the exact hostname, then the short name before the first dot.

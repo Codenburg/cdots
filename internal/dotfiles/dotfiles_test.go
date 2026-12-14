@@ -12,7 +12,7 @@ import (
 
 func TestList(t *testing.T) {
 	repo := t.TempDir()
-	for _, rel := range []string{".config/fish/config.fish", ".config/fish/conf.d/fnm.fish", ".config/alacritty/alacritty.toml", ".bashrc"} {
+	for _, rel := range []string{"base/.config/fish/config.fish", "develop/.config/fish/conf.d/fnm.fish", "desktop/.config/alacritty/alacritty.toml", "base/.bashrc", "server/.config/srv.conf"} {
 		path := filepath.Join(repo, "home", rel)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -22,38 +22,58 @@ func TestList(t *testing.T) {
 		}
 	}
 	// Only regular files are linked: a symlink inside home/ is skipped.
-	if err := os.Symlink("/nowhere", filepath.Join(repo, "home", ".profile")); err != nil {
+	if err := os.Symlink("/nowhere", filepath.Join(repo, "home", "base", ".profile")); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := dotfiles.List(repo)
+	// Layers in the given order, each in lexical order; unchosen layers
+	// (server) and missing layer dirs (gaming) add nothing.
+	got, err := dotfiles.List(repo, []string{"base", "develop", "gaming", "desktop"})
 	if err != nil {
 		t.Fatalf("List() unexpected error: %v", err)
 	}
 	home := filepath.Join(repo, "home")
 	want := []dotfiles.Link{
-		{Rel: ".bashrc", Source: filepath.Join(home, ".bashrc")},
-		{Rel: ".config/alacritty/alacritty.toml", Source: filepath.Join(home, ".config/alacritty/alacritty.toml")},
-		{Rel: ".config/fish/conf.d/fnm.fish", Source: filepath.Join(home, ".config/fish/conf.d/fnm.fish")},
-		{Rel: ".config/fish/config.fish", Source: filepath.Join(home, ".config/fish/config.fish")},
+		{Rel: ".bashrc", Source: filepath.Join(home, "base/.bashrc")},
+		{Rel: ".config/fish/config.fish", Source: filepath.Join(home, "base/.config/fish/config.fish")},
+		{Rel: ".config/fish/conf.d/fnm.fish", Source: filepath.Join(home, "develop/.config/fish/conf.d/fnm.fish")},
+		{Rel: ".config/alacritty/alacritty.toml", Source: filepath.Join(home, "desktop/.config/alacritty/alacritty.toml")},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("List() =\n%v\nwant\n%v", got, want)
 	}
-	if name := got[1].Name(); name != "~/.config/alacritty/alacritty.toml" {
+	if name := got[3].Name(); name != "~/.config/alacritty/alacritty.toml" {
 		t.Errorf("Name() = %q, want %q", name, "~/.config/alacritty/alacritty.toml")
 	}
 }
 
+func TestList_SameFileInTwoLayers(t *testing.T) {
+	repo := t.TempDir()
+	for _, rel := range []string{"base/.bashrc", "desktop/.bashrc"} {
+		path := filepath.Join(repo, "home", rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := dotfiles.List(repo, []string{"base", "desktop"})
+	want := "list dotfiles: ~/.bashrc is in both home/base and home/desktop"
+	if err == nil || err.Error() != want || got != nil {
+		t.Fatalf("List() = %v, %v; want no links and error %q", got, err, want)
+	}
+}
+
 func TestList_NoHomeDir(t *testing.T) {
-	got, err := dotfiles.List(t.TempDir())
+	got, err := dotfiles.List(t.TempDir(), []string{"base"})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("List() = %v, %v; want no links and no error", got, err)
 	}
 }
 
 func TestList_RelativeDir(t *testing.T) {
-	got, err := dotfiles.List("repo")
+	got, err := dotfiles.List("repo", []string{"base"})
 	want := `list dotfiles: repo dir "repo" is not absolute`
 	if err == nil || err.Error() != want || got != nil {
 		t.Fatalf("List() = %v, %v; want no links and error %q", got, err, want)

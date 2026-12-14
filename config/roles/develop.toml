@@ -1,0 +1,4 @@
+# Develop role: languages and dev tools. Names that differ per distro live in
+# the [develop] table of config/<distro>.toml. Dotfiles: home/develop/.
+
+scripts = ["fnm", "node", "codegraph", "herdr", "gentle-ai"]

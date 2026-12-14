@@ -1,5 +1,6 @@
-// Package dotfiles maps the repo's home/ tree onto $HOME: every regular file
-// under home/ becomes a symlink at the same path under $HOME. Whatever is
+// Package dotfiles maps the repo's home/<layer>/ trees onto $HOME: every
+// regular file under home/base/ and under home/<role>/ for each chosen role
+// becomes a symlink at the same path under $HOME. Whatever is
 // already at a target is moved into a backup dir first; nothing is deleted.
 package dotfiles
 
@@ -14,9 +15,9 @@ import (
 	"time"
 )
 
-// Link is one file under the repo's home/ dir.
+// Link is one file under one of the repo's home/<layer>/ dirs.
 type Link struct {
-	Rel    string // slash path relative to home/ and to $HOME
+	Rel    string // slash path relative to home/<layer>/ and to $HOME
 	Source string // absolute path of the repo file
 }
 
@@ -40,34 +41,44 @@ type Op struct {
 	Err    error  // why the target could not be inspected; Run fails with it and touches nothing
 }
 
-// List returns the regular files under dir/home in WalkDir's lexical path
-// order. dir must be absolute. A missing home/ dir means no links.
-func List(dir string) ([]Link, error) {
+// List returns the regular files under dir/home/<layer> for each layer in
+// order ("base", then the chosen roles), each layer in WalkDir's lexical path
+// order. dir must be absolute. A missing layer dir means no links from it; the
+// same file in two layers is an error.
+func List(dir string, layers []string) ([]Link, error) {
 	// A relative source would make a dangling symlink relative to the target's dir.
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("list dotfiles: repo dir %q is not absolute", dir)
 	}
-	root := filepath.Join(dir, "home")
 	var links []Link
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path == root && errors.Is(err, fs.ErrNotExist) {
-				return filepath.SkipDir
+	from := map[string]string{} // Rel -> layer
+	for _, layer := range layers {
+		root := filepath.Join(dir, "home", layer)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if path == root && errors.Is(err, fs.ErrNotExist) {
+					return filepath.SkipDir
+				}
+				return err
 			}
-			return err
-		}
-		if !d.Type().IsRegular() {
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			l := Link{Rel: filepath.ToSlash(rel), Source: path}
+			if other, ok := from[l.Rel]; ok {
+				return fmt.Errorf("%s is in both home/%s and home/%s", l.Name(), other, layer)
+			}
+			from[l.Rel] = layer
+			links = append(links, l)
 			return nil
-		}
-		rel, err := filepath.Rel(root, path)
+		})
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("list dotfiles: %w", err)
 		}
-		links = append(links, Link{Rel: filepath.ToSlash(rel), Source: path})
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list dotfiles: %w", err)
 	}
 	return links, nil
 }

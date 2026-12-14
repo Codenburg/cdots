@@ -44,8 +44,9 @@ type Facts struct {
 type Plan struct {
 	Distro  string
 	Host    string
-	Profile string // host profile file's base name, or "none"; cdots apply shows the same path as cdots info
-	Preview bool   // built without facts: nothing was probed
+	Profile string   // host profile file's base name, or "none"; cdots apply shows the same path as cdots info
+	Roles   []string // roles the host file picks; only read when Profile is not "none"
+	Preview bool     // built without facts: nothing was probed
 	Items   []Item
 }
 
@@ -65,7 +66,7 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 	if !ok {
 		return Plan{}, fmt.Errorf("unsupported distro %q (supported: cachyos, fedora, mint)", cfg.Distro)
 	}
-	p := Plan{Distro: cfg.Distro, Host: cfg.Host, Profile: "none", Preview: facts == nil}
+	p := Plan{Distro: cfg.Distro, Host: cfg.Host, Profile: "none", Roles: cfg.Roles, Preview: facts == nil}
 	if cfg.Profile != "" {
 		p.Profile = strings.TrimSuffix(filepath.Base(cfg.Profile), ".toml")
 	}
@@ -128,7 +129,8 @@ func Render(w io.Writer, p Plan) error {
 	if p.Preview {
 		distro += " (preview: not this machine's distro, nothing probed, every item shown as install or link)"
 	}
-	fmt.Fprintf(&b, "distro:   %s\nhost:     %s\nprofile:  %s\n\n", distro, p.Host, p.Profile)
+	fmt.Fprintf(&b, "distro:   %s\nhost:     %s\nprofile:  %s\nroles:    %s\n\n",
+		distro, p.Host, p.Profile, RolesText(p.Profile != "none", p.Host, p.Roles))
 
 	kindWidth, statusWidth := 0, 0
 	for _, it := range p.Items {
@@ -144,4 +146,18 @@ func Render(w io.Writer, p Plan) error {
 		counts[StatusOK], counts[StatusInstall], counts[StatusLink], counts[StatusReplace])
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// RolesText describes the roles for the header of cdots info and apply. With
+// no host file only base applies, and it says how to add roles.
+func RolesText(hasProfile bool, host string, roles []string) string {
+	switch {
+	case !hasProfile:
+		short, _, _ := strings.Cut(host, ".")
+		return fmt.Sprintf(`none (no host file, only base applies; to add roles, create config/hosts/%s.toml with roles = ["desktop", "develop"])`, short)
+	case len(roles) == 0:
+		return "none (only base applies; add roles = [...] to the host file)"
+	default:
+		return strings.Join(roles, ", ")
+	}
 }

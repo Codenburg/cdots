@@ -1,11 +1,14 @@
 # Fedora only: names and sources that differ from other distros.
+# Top level: base items. [<role>] tables: that role's items, used only when
+# the host file picks the role.
 
-# Native packages, installed with dnf.
-packages = ["gh", "golang", "python3"]
-
+[desktop]
 # Flathub app IDs (native packages on CachyOS).
 flatpaks = ["org.localsend.localsend_app", "md.obsidian.Obsidian"]
-
 # Software outside the Fedora repos, installed by scripts/<name>[.fedora].sh.
-# gentle-shell stays last: base + distro + host is the run order.
-scripts = ["brave", "zed", "nerd-font", "etcher", "gentle-shell"]
+scripts = ["brave", "nerd-font", "etcher"]
+
+[develop]
+packages = ["gh", "golang", "python3"]
+# gentle-shell runs last: it comes after the develop role's scripts.
+scripts = ["zed", "gentle-shell"]

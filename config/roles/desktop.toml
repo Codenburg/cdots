@@ -1,0 +1,7 @@
+# Desktop role: graphical apps. Names that differ per distro live in the
+# [desktop] table of config/<distro>.toml. Dotfiles: home/desktop/.
+
+packages = ["alacritty", "keepassxc", "flashrom", "flatpak"]
+
+# Flathub app IDs, installed per user.
+flatpaks = ["com.github.tchx84.Flatseal", "org.telegram.desktop", "com.rtosta.zapzap"]

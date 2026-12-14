@@ -147,6 +147,133 @@ aur = ["balena-etcher"]
 			},
 		},
 		{
+			name: "base + roles in host order + distro + distro role tables + host; unchosen role tables ignored",
+			files: map[string]string{
+				"config/base.toml":          "packages = [\"git\"]\nscripts = [\"fish-shell\"]\n",
+				"config/roles/desktop.toml": "packages = [\"alacritty\"]\nflatpaks = [\"org.telegram.desktop\"]\n",
+				"config/roles/develop.toml": "scripts = [\"fnm\"]\n",
+				"config/roles/server.toml":  "",
+				"config/cachyos.toml": `packages = ["curl"]
+[desktop]
+packages = ["brave-bin"]
+aur = ["balena-etcher"]
+[develop]
+packages = ["go"]
+scripts = ["gentle-shell"]
+[server]
+packages = ["openssh"]
+`,
+				"config/hosts/h.toml":     "roles = [\"develop\", \"desktop\", \"develop\"]\npackages = [\"steam\"]\n",
+				"scripts/fish-shell.sh":   "",
+				"scripts/fnm.sh":          "",
+				"scripts/gentle-shell.sh": "",
+			},
+			distro: "cachyos",
+			host:   "h",
+			want: config.Config{
+				Distro:   "cachyos",
+				Host:     "h",
+				Profile:  "config/hosts/h.toml",
+				Roles:    []string{"develop", "desktop"},
+				Packages: []string{"git", "alacritty", "curl", "go", "brave-bin", "steam"},
+				Flatpaks: []string{"org.telegram.desktop"},
+				AUR:      []string{"balena-etcher"},
+				Scripts: []config.Script{
+					{Name: "fish-shell", Path: "scripts/fish-shell.sh"},
+					{Name: "fnm", Path: "scripts/fnm.sh"},
+					{Name: "gentle-shell", Path: "scripts/gentle-shell.sh"},
+				},
+			},
+		},
+		{
+			name: "no host file means base only, distro role tables ignored",
+			files: map[string]string{
+				"config/base.toml":          "packages = [\"git\"]\n",
+				"config/roles/desktop.toml": "packages = [\"alacritty\"]\n",
+				"config/mint.toml":          "packages = [\"curl\"]\n[desktop]\npackages = [\"x\"]\n",
+			},
+			distro: "mint",
+			host:   "nohost",
+			want: config.Config{
+				Distro:   "mint",
+				Host:     "nohost",
+				Packages: []string{"git", "curl"},
+				Flatpaks: []string{},
+				AUR:      []string{},
+				Scripts:  []config.Script{},
+			},
+		},
+		{
+			name:    "roles is only allowed in host files",
+			files:   map[string]string{"config/base.toml": "roles = [\"desktop\"]\n", "config/cachyos.toml": ""},
+			distro:  "cachyos",
+			host:    "h",
+			wantErr: `<dir>/config/base.toml: unknown key "roles"`,
+		},
+		{
+			name: "skip is not allowed in role files",
+			files: map[string]string{
+				"config/base.toml": "", "config/cachyos.toml": "",
+				"config/roles/desktop.toml": "skip = [\"git\"]\n",
+				"config/hosts/h.toml":       "roles = [\"desktop\"]\n",
+			},
+			distro:  "cachyos",
+			host:    "h",
+			wantErr: `<dir>/config/roles/desktop.toml: unknown key "skip"`,
+		},
+		{
+			name: "host role without a role file is an error",
+			files: map[string]string{
+				"config/base.toml": "", "config/cachyos.toml": "",
+				"config/hosts/h.toml": "roles = [\"gaming\"]\n",
+			},
+			distro:  "cachyos",
+			host:    "h",
+			wantErr: `<dir>/config/hosts/h.toml: role "gaming": missing required config file <dir>/config/roles/gaming.toml`,
+		},
+		{
+			name: "role name must be a plain name",
+			files: map[string]string{
+				"config/base.toml": "", "config/cachyos.toml": "",
+				"config/hosts/h.toml": "roles = [\"../base\"]\n",
+			},
+			distro:  "cachyos",
+			host:    "h",
+			wantErr: `<dir>/config/hosts/h.toml: invalid role name "../base"`,
+		},
+		{
+			name: "distro table that is not a role is an error",
+			files: map[string]string{
+				"config/base.toml":   "",
+				"config/fedora.toml": "[gaming]\npackages = [\"steam\"]\n",
+			},
+			distro:  "fedora",
+			host:    "h",
+			wantErr: `<dir>/config/fedora.toml: [gaming] is not a role: missing <dir>/config/roles/gaming.toml`,
+		},
+		{
+			name: "distro table name gets the same name check as host roles",
+			files: map[string]string{
+				"config/base.toml":       "",
+				"config/roles/base.toml": "",
+				"config/fedora.toml":     "[base]\npackages = [\"x\"]\n",
+			},
+			distro:  "fedora",
+			host:    "h",
+			wantErr: `<dir>/config/fedora.toml: [base] is not a role: invalid role name "base"`,
+		},
+		{
+			name: "unknown key inside a distro role table is rejected",
+			files: map[string]string{
+				"config/base.toml":          "",
+				"config/roles/desktop.toml": "",
+				"config/fedora.toml":        "[desktop]\nskip = [\"git\"]\n",
+			},
+			distro:  "fedora",
+			host:    "h",
+			wantErr: `<dir>/config/fedora.toml: unknown key "desktop.skip"`,
+		},
+		{
 			name:    "missing base.toml",
 			files:   map[string]string{"config/cachyos.toml": ""},
 			distro:  "cachyos",
@@ -242,6 +369,9 @@ aur = ["balena-etcher"]
 			}
 			want := tt.want
 			want.Dir = dir
+			if want.Roles == nil {
+				want.Roles = []string{}
+			}
 			if want.Profile != "" {
 				want.Profile = filepath.Join(dir, want.Profile)
 			}

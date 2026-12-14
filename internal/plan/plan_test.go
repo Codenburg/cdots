@@ -330,10 +330,11 @@ func TestRender(t *testing.T) {
 	}{
 		{
 			name: "probed plan",
-			plan: plan.Plan{Distro: "cachyos", Host: "moby-dick", Profile: "moby-dick", Items: items},
+			plan: plan.Plan{Distro: "cachyos", Host: "moby-dick", Profile: "moby-dick", Roles: []string{"desktop", "develop"}, Items: items},
 			want: `distro:   cachyos
 host:     moby-dick
 profile:  moby-dick
+roles:    desktop, develop
 
 pacman   ok       git
 aur      install  balena-etcher
@@ -354,6 +355,7 @@ script   ok       fnm
 			want: `distro:   cachyos
 host:     moby-dick
 profile:  none
+roles:    none (no host file, only base applies; to add roles, create config/hosts/moby-dick.toml with roles = ["desktop", "develop"])
 
 script  ok       fnm
 link    link     ~/.config/alacritty/alacritty.toml
@@ -370,10 +372,23 @@ link    ok       ~/.bashrc
 			want: `distro:   fedora (preview: not this machine's distro, nothing probed, every item shown as install or link)
 host:     moby-dick
 profile:  none
+roles:    none (no host file, only base applies; to add roles, create config/hosts/moby-dick.toml with roles = ["desktop", "develop"])
 
 dnf  install  gh
 
 0 ok, 1 to install, 0 to link, 0 to replace
+`,
+		},
+		{
+			name: "host file without roles",
+			plan: plan.Plan{Distro: "mint", Host: "box", Profile: "box", Roles: []string{}},
+			want: `distro:   mint
+host:     box
+profile:  box
+roles:    none (only base applies; add roles = [...] to the host file)
+
+
+0 ok, 0 to install, 0 to link, 0 to replace
 `,
 		},
 	}

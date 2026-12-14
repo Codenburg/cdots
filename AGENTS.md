@@ -2,7 +2,7 @@
 ## Project essentials
 
 - `cdots` is a single Go CLI (`main.go`, `internal/`) that installs software and links dotfiles per distro (cachyos, fedora, mint) and host.
-- Lists live in `config/` (base, then distro, then `config/hosts/<host>.toml`), install scripts in `scripts/`, dotfiles in `home/`.
+- Lists live in `config/` (base, then the roles the host picks from `config/roles/`, then distro with its `[<role>]` tables, then `config/hosts/<host>.toml`), install scripts in `scripts/`, dotfiles in `home/base/` and `home/<role>/`.
 
 ## Commands
 
