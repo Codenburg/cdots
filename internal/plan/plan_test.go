@@ -253,6 +253,25 @@ func TestBuild_Links(t *testing.T) {
 	}
 }
 
+func TestBuild_StaleLinksLast(t *testing.T) {
+	cfg := cachyCfg()
+	cfg.Packages, cfg.AUR, cfg.Flatpaks, cfg.Scripts = nil, nil, nil, nil
+	links := []dotfiles.Link{{Rel: ".bashrc", Source: "/repo/home/base/.bashrc"}}
+	facts := allFacts()
+	facts.Stale = []string{".config/fish/conf.d/fnm.fish"}
+	p, err := plan.Build(cfg, links, facts)
+	if err != nil {
+		t.Fatalf("Build() unexpected error: %v", err)
+	}
+	want := []plan.Item{
+		{Kind: "link", Name: "~/.bashrc", Status: plan.StatusLink},
+		{Kind: "link", Name: "~/.config/fish/conf.d/fnm.fish", Status: plan.StatusUnlink},
+	}
+	if !reflect.DeepEqual(p.Items, want) {
+		t.Errorf("Build() items = %v, want %v", p.Items, want)
+	}
+}
+
 func TestBuild_LinksAfterScriptsInListOrder(t *testing.T) {
 	links := []dotfiles.Link{
 		{Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/.config/alacritty/alacritty.toml"},
@@ -363,6 +382,23 @@ link    replace  ~/.config/fish/config.fish
 link    ok       ~/.bashrc
 
 2 ok, 0 to install, 1 to link, 1 to replace
+`,
+		},
+		{
+			name: "unlink items add their count",
+			plan: plan.Plan{Distro: "cachyos", Host: "moby-dick", Profile: "moby-dick", Roles: []string{"desktop"}, Items: []plan.Item{
+				{Kind: "link", Name: "~/.bashrc", Status: plan.StatusOK},
+				{Kind: "link", Name: "~/.config/fish/conf.d/fnm.fish", Status: plan.StatusUnlink},
+			}},
+			want: `distro:   cachyos
+host:     moby-dick
+profile:  moby-dick
+roles:    desktop
+
+link  ok      ~/.bashrc
+link  unlink  ~/.config/fish/conf.d/fnm.fish
+
+1 ok, 0 to install, 0 to link, 0 to replace, 1 to unlink
 `,
 		},
 		{

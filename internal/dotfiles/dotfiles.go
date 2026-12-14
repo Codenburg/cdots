@@ -10,7 +10,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -33,12 +35,14 @@ type State struct {
 }
 
 // Op links one file, moving whatever is at the target into Backup first.
+// With Unlink set it instead removes a stale symlink at the target.
 type Op struct {
 	Home   string // $HOME
 	Rel    string // path under home/ and $HOME
 	Source string // absolute repo file
 	Backup string // this run's backup dir when the target must move; empty otherwise
 	Err    error  // why the target could not be inspected; Run fails with it and touches nothing
+	Unlink bool   // remove the symlink at the target (see Stale); Source and Backup are unused
 }
 
 // List returns the regular files under dir/home/<layer> for each layer in
@@ -117,6 +121,60 @@ func Inspect(home string, links []Link) map[string]State {
 	return states
 }
 
+// Stale returns the targets, as slash paths relative to home, of symlinks
+// that point into dir/home/ but are not in links: left behind by a role the
+// host no longer picks, or by a file removed or moved in the repo. It looks
+// only in the dirs under $HOME that match a dir of any home/<layer>/ tree
+// (chosen or not), without descending, and skips what it cannot read. The
+// result is sorted.
+func Stale(dir, home string, links []Link) []string {
+	repoHome := filepath.Join(dir, "home") + string(filepath.Separator)
+	current := map[string]bool{}
+	for _, l := range links {
+		current[l.Rel] = true
+	}
+	dirs := map[string]bool{}
+	layers, _ := os.ReadDir(filepath.Join(dir, "home"))
+	for _, layer := range layers {
+		if !layer.IsDir() {
+			continue
+		}
+		root := filepath.Join(dir, "home", layer.Name())
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.IsDir() {
+				return nil
+			}
+			if rel, err := filepath.Rel(root, path); err == nil {
+				dirs[filepath.ToSlash(rel)] = true
+			}
+			return nil
+		})
+	}
+	var stale []string
+	for rel := range dirs {
+		entries, err := os.ReadDir(filepath.Join(home, rel))
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.Type()&fs.ModeSymlink == 0 {
+				continue
+			}
+			target := path.Join(rel, e.Name())
+			if rel == "." {
+				target = e.Name()
+			}
+			dest, err := os.Readlink(filepath.Join(home, target))
+			if err != nil || current[target] || !strings.HasPrefix(dest, repoHome) {
+				continue
+			}
+			stale = append(stale, target)
+		}
+	}
+	sort.Strings(stale)
+	return stale
+}
+
 // StateHome returns $XDG_STATE_HOME, or home/.local/state when it is unset
 // or relative (the XDG spec ignores relative paths).
 func StateHome(home, xdg string) string {
@@ -131,12 +189,24 @@ func BackupDir(stateHome string, now time.Time) string {
 	return filepath.Join(stateHome, "cdots", "backup", now.Format("20060102-150405"))
 }
 
-// Run creates the target's parent dirs, moves an existing target into the
+// Run, for an Unlink op, removes the symlink at the target and nothing else.
+// Otherwise it creates the target's parent dirs, moves an existing target into the
 // backup dir when Backup is set, and creates the symlink. It never deletes or
 // overwrites anything: an existing backup path or a failed move stops it with
 // the original left in place.
 func (o Op) Run(w io.Writer) error {
 	target := filepath.Join(o.Home, o.Rel)
+	if o.Unlink {
+		info, err := os.Lstat(target)
+		if err != nil {
+			return fmt.Errorf("inspect %s: %w", target, err)
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			return fmt.Errorf("%s is no longer a symlink, left untouched", target)
+		}
+		fmt.Fprintf(w, "==> unlink %s\n", o.short(target))
+		return os.Remove(target)
+	}
 	if o.Err != nil {
 		return fmt.Errorf("cannot inspect %s, left untouched: %w", target, o.Err)
 	}

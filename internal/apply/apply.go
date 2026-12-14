@@ -88,8 +88,8 @@ func batchStep(kind string, names []string) Step {
 
 // Steps returns the steps for the plan's install items. Native, AUR and
 // Flatpak names are batched into one step per kind, placed where the kind's
-// first missing item is; each script and each link or replace is its own
-// step. Missing AUR items also need the pacman step (its -Syu runs before
+// first missing item is; each script and each link, replace or unlink is
+// its own step. Missing AUR items also need the pacman step (its -Syu runs before
 // paru), even when no native package is missing. Items that are ok produce
 // nothing.
 func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) {
@@ -137,6 +137,11 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 				Check:    []string{"bash", "-euo", "pipefail", "-c", `source "$0"; installed`, path},
 			})
 		case "link":
+			if it.Status == plan.StatusUnlink {
+				op := &dotfiles.Op{Home: dots.Home, Rel: strings.TrimPrefix(it.Name, "~/"), Unlink: true}
+				steps = append(steps, Step{Name: it.Status + " " + it.Name, Link: op})
+				continue
+			}
 			l, ok := sources[it.Name]
 			if !ok {
 				return nil, fmt.Errorf("link %q: no file under home/", it.Name)

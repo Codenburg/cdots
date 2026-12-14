@@ -37,7 +37,7 @@ from there (rebuild with `go build -o cdots .` after pulling):
 ```sh
 cd ~/cdots                                # your checkout
 ./cdots info                              # distro, host, profile, merged lists
-./cdots apply --dry-run                   # ok / install / link / replace per item, changes nothing
+./cdots apply --dry-run                   # ok / install / link / replace / unlink per item, changes nothing
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
 ./cdots apply                             # install what's missing, link dotfiles
 ./cdots help                              # usage
@@ -49,7 +49,8 @@ else the current directory.
 
 Plan statuses: `ok` already there; `install` missing, will be installed;
 `link` dotfile target missing, will be symlinked; `replace` something else is
-at the target, it is backed up and replaced by the symlink.
+at the target, it is backed up and replaced by the symlink; `unlink` a stale
+symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed.
 
 `--distro` only works with `--dry-run`: it previews another distro's plan from
 this machine without probing anything.
@@ -157,6 +158,13 @@ Each **file** gets its own symlink, for example
 The same file in two of those dirs is an error.
 A file already at the target is moved to
 `${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/` first.
+
+Links left behind are removed: when the host stops picking a role, or a file
+is deleted from or moved within `home/`, the old symlink under `$HOME` still
+points into `<repo>/home/` but matches no current dotfile, and apply plans it
+as `unlink`. cdots only looks in the dirs under `$HOME` that mirror a dir of
+some `home/<layer>/` tree (without descending), and removes only symlinks
+whose destination is inside `<repo>/home/`; nothing else is touched.
 
 ## What `cdots apply` does
 

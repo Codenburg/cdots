@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,5 +105,80 @@ func TestBackupDir(t *testing.T) {
 	want := "/home/u/.local/state/cdots/backup/20261209-150405"
 	if got := dotfiles.BackupDir("/home/u/.local/state", now); got != want {
 		t.Errorf("BackupDir() = %q, want %q", got, want)
+	}
+}
+
+func TestStale(t *testing.T) {
+	repo, home := t.TempDir(), t.TempDir()
+	write := func(path string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink := func(dest, rel string) {
+		t.Helper()
+		target := filepath.Join(home, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dest, target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	src := func(rel string) string { return filepath.Join(repo, "home", rel) }
+	write(src("base/.config/fish/config.fish"))
+	write(src("develop/.config/fish/conf.d/fnm.fish"))
+	write(src("base/.bashrc"))
+
+	symlink(src("base/.config/fish/config.fish"), ".config/fish/config.fish")            // current link
+	symlink(src("develop/.config/fish/conf.d/fnm.fish"), ".config/fish/conf.d/fnm.fish") // role no longer picked
+	symlink(src("base/.config/fish/conf.d/old.fish"), ".config/fish/conf.d/old.fish")    // file gone from the repo
+	symlink(src("base/.gone"), ".gone")                                                  // $HOME top level
+	symlink("/etc/fish/x.fish", ".config/fish/conf.d/x.fish")                            // not into the repo
+	symlink(src("base/.config/fish/deep/a"), ".config/fish/conf.d/sub/a")                // dir not in the repo tree
+	write(filepath.Join(home, ".config/fish/conf.d/plain.fish"))                         // regular file
+
+	links, err := dotfiles.List(repo, []string{"base"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := dotfiles.Stale(repo, home, links)
+	want := []string{".config/fish/conf.d/fnm.fish", ".config/fish/conf.d/old.fish", ".gone"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Stale() = %v, want %v", got, want)
+	}
+}
+
+func TestOpRun_Unlink(t *testing.T) {
+	home := t.TempDir()
+	target := filepath.Join(home, "stale")
+	if err := os.Symlink("/repo/home/base/stale", target); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := (dotfiles.Op{Home: home, Rel: "stale", Unlink: true}).Run(&out); err != nil {
+		t.Fatalf("Run() unexpected error: %v", err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("target still there (lstat err %v)", err)
+	}
+	if want := "==> unlink ~/stale\n"; out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+
+	// A target that is no longer a symlink is left untouched.
+	if err := os.WriteFile(target, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := (dotfiles.Op{Home: home, Rel: "stale", Unlink: true}).Run(&out)
+	if err == nil || !strings.Contains(err.Error(), "no longer a symlink") {
+		t.Errorf("Run() error = %v, want 'no longer a symlink'", err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "mine" {
+		t.Errorf("file changed to %q", data)
 	}
 }

@@ -34,8 +34,10 @@ Usage:
         file) is symlinked to the same path under $HOME;
         whatever is already there first moves to
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
+        Symlinks into the repo's home/ that match no current file (a role
+        the host dropped, a file removed from home/) are removed.
         --dry-run prints the plan
-        (ok / install / link / replace per item) and changes nothing.
+        (ok / install / link / replace / unlink per item) and changes nothing.
         --distro only works with --dry-run: it previews another distro's
         plan from this machine, probes nothing and shows every item as
         install (dotfiles as link).
@@ -146,6 +148,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		facts.Links = dotfiles.Inspect(home, links)
+		facts.Stale = dotfiles.Stale(cfg.Dir, home, links)
 	}
 	p, err := plan.Build(cfg, links, facts)
 	if err != nil {
