@@ -1,0 +1,106 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// Roles returns the role names the repo defines (config/roles/<role>.toml),
+// sorted.
+func Roles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(dir, "config", "roles"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("list roles: %w", err)
+	}
+	roles := []string{}
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".toml")
+		if ok && !e.IsDir() && validRole(name) {
+			roles = append(roles, name)
+		}
+	}
+	slices.Sort(roles)
+	return roles, nil
+}
+
+// HostFile returns the host file Load would read for host, or, when there is
+// none, config/hosts/<short host>.toml.
+func HostFile(dir, host string) string {
+	names := hostCandidates(host)
+	for _, name := range names {
+		path := filepath.Join(dir, "config", "hosts", name+".toml")
+		if isFile(path) {
+			return path
+		}
+	}
+	return filepath.Join(dir, "config", "hosts", names[len(names)-1]+".toml")
+}
+
+// SetRoles returns the host file content with its top-level roles set to
+// roles. An existing roles key (one line or a multi-line array) is replaced
+// in place; otherwise the key goes after the leading comments and blank
+// lines. Everything else is kept as is.
+func SetRoles(content string, roles []string) string {
+	quoted := make([]string, len(roles))
+	for i, r := range roles {
+		quoted[i] = strconv.Quote(r)
+	}
+	line := "roles = [" + strings.Join(quoted, ", ") + "]"
+
+	lines := strings.SplitAfter(content, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	for i, l := range lines {
+		key, _, found := strings.Cut(l, "=")
+		if !found || strings.TrimSpace(key) != "roles" {
+			continue
+		}
+		end := i
+		if !strings.Contains(l, "]") {
+			for end < len(lines)-1 && !strings.Contains(lines[end], "]") {
+				end++
+			}
+		}
+		out := slices.Concat(lines[:i], []string{line + "\n"}, lines[end+1:])
+		return strings.Join(out, "")
+	}
+	at := 0
+	for at < len(lines) {
+		t := strings.TrimSpace(lines[at])
+		if t != "" && !strings.HasPrefix(t, "#") {
+			break
+		}
+		at++
+	}
+	if at > 0 && !strings.HasSuffix(lines[at-1], "\n") {
+		lines[at-1] += "\n"
+	}
+	out := slices.Concat(lines[:at], []string{line + "\n"}, lines[at:])
+	return strings.Join(out, "")
+}
+
+// WriteRoles sets roles in the host file at path, creating it (with a short
+// header comment) when missing.
+func WriteRoles(path, host string, roles []string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		short, _, _ := strings.Cut(host, ".")
+		data = []byte("# Host profile for " + short + ", picked by hostname. roles picks the roles in\n# config/roles/; skip drops inherited items.\n\n")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("create hosts dir: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("read host file: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(SetRoles(string(data), roles)), 0o644); err != nil {
+		return fmt.Errorf("write host file: %w", err)
+	}
+	return nil
+}

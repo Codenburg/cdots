@@ -84,6 +84,20 @@ func hasBase(dir string) bool {
 // file's top level, the distro file's table for each picked role, and the
 // host file. A host without a host file gets no roles.
 func Load(dir, distro, host string) (*Config, error) {
+	return load(dir, distro, host, nil)
+}
+
+// LoadRoles is Load with roles in place of the host file's roles; the host
+// file's other keys still apply. It previews a machine with other roles.
+func LoadRoles(dir, distro, host string, roles []string) (*Config, error) {
+	if roles == nil {
+		roles = []string{}
+	}
+	return load(dir, distro, host, roles)
+}
+
+// load merges the config; roles, when not nil, replaces the host file's roles.
+func load(dir, distro, host string, roles []string) (*Config, error) {
 	conf := filepath.Join(dir, "config")
 	base, err := readLayer(filepath.Join(conf, "base.toml"), kindBase)
 	if err != nil {
@@ -120,6 +134,9 @@ func Load(dir, distro, host string) (*Config, error) {
 		cfg.Profile = path
 		cfg.Roles = dedupe(hostLayer.Roles)
 		break
+	}
+	if roles != nil {
+		cfg.Roles = dedupe(roles)
 	}
 
 	layers := []*layer{base}
