@@ -253,7 +253,7 @@ func TestBuild_Links(t *testing.T) {
 	}
 }
 
-func TestBuild_StaleLinksLast(t *testing.T) {
+func TestBuild_StaleLinksBeforeLinks(t *testing.T) {
 	cfg := cachyCfg()
 	cfg.Packages, cfg.AUR, cfg.Flatpaks, cfg.Scripts = nil, nil, nil, nil
 	links := []dotfiles.Link{{Rel: ".bashrc", Source: "/repo/home/base/.bashrc"}}
@@ -264,8 +264,8 @@ func TestBuild_StaleLinksLast(t *testing.T) {
 		t.Fatalf("Build() unexpected error: %v", err)
 	}
 	want := []plan.Item{
-		{Kind: "link", Name: "~/.bashrc", Status: plan.StatusLink},
 		{Kind: "link", Name: "~/.config/fish/conf.d/fnm.fish", Status: plan.StatusUnlink},
+		{Kind: "link", Name: "~/.bashrc", Status: plan.StatusLink},
 	}
 	if !reflect.DeepEqual(p.Items, want) {
 		t.Errorf("Build() items = %v, want %v", p.Items, want)

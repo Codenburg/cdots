@@ -80,6 +80,7 @@ const (
 // Messages from commands.
 type (
 	planMsg struct {
+		gen  int // the openApply call it answers
 		plan plan.Plan
 		warn string
 		err  error
@@ -118,6 +119,7 @@ type Model struct {
 	previewErr error
 
 	loading bool // apply: the plan is being built
+	gen     int  // counts plan requests; an older planMsg is ignored
 	plan    *plan.Plan
 	warn    string
 	planErr error
@@ -140,6 +142,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshPlanView()
 		return m, nil
 	case planMsg:
+		if msg.gen != m.gen {
+			return m, nil // answers an earlier request; a newer one is pending
+		}
 		m.loading = false
 		m.plan, m.warn, m.planErr = &msg.plan, msg.warn, msg.err
 		if msg.err != nil {
@@ -274,12 +279,13 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m Model) openApply() (Model, tea.Cmd) {
 	m.screen = screenApply
 	m.loading = true
+	m.gen++
 	m.plan, m.warn, m.planErr = nil, "", nil
 	m.refreshPlanView()
-	planFn := m.env.Plan
+	planFn, gen := m.env.Plan, m.gen
 	return m, func() tea.Msg {
 		p, warn, err := planFn()
-		return planMsg{plan: p, warn: warn, err: err}
+		return planMsg{gen: gen, plan: p, warn: warn, err: err}
 	}
 }
 

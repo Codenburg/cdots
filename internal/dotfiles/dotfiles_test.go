@@ -156,11 +156,12 @@ func TestStale(t *testing.T) {
 func TestOpRun_Unlink(t *testing.T) {
 	home := t.TempDir()
 	target := filepath.Join(home, "stale")
+	op := dotfiles.Op{Home: home, Rel: "stale", Source: "/repo/home", Unlink: true}
 	if err := os.Symlink("/repo/home/base/stale", target); err != nil {
 		t.Fatal(err)
 	}
 	var out strings.Builder
-	if err := (dotfiles.Op{Home: home, Rel: "stale", Unlink: true}).Run(&out); err != nil {
+	if err := op.Run(&out); err != nil {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
@@ -170,12 +171,34 @@ func TestOpRun_Unlink(t *testing.T) {
 		t.Errorf("output = %q, want %q", out.String(), want)
 	}
 
+	// Already gone is done.
+	out.Reset()
+	if err := op.Run(&out); err != nil {
+		t.Errorf("Run() on a missing target: %v", err)
+	}
+	if want := "==> unlink ~/stale (already gone)\n"; out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+
+	// A symlink retargeted outside the repo's home is left untouched.
+	if err := os.Symlink("/etc/hosts", target); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.Run(&out); err == nil || !strings.Contains(err.Error(), "outside /repo/home") {
+		t.Errorf("Run() error = %v, want 'outside /repo/home'", err)
+	}
+	if dest, _ := os.Readlink(target); dest != "/etc/hosts" {
+		t.Errorf("symlink changed to %q", dest)
+	}
+
 	// A target that is no longer a symlink is left untouched.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(target, []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := (dotfiles.Op{Home: home, Rel: "stale", Unlink: true}).Run(&out)
-	if err == nil || !strings.Contains(err.Error(), "no longer a symlink") {
+	if err := op.Run(&out); err == nil || !strings.Contains(err.Error(), "no longer a symlink") {
 		t.Errorf("Run() error = %v, want 'no longer a symlink'", err)
 	}
 	if data, _ := os.ReadFile(target); string(data) != "mine" {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Codenburg/cdots/internal/config"
@@ -102,6 +103,12 @@ func TestSetRoles(t *testing.T) {
 			want:  "roles = []\n",
 		},
 		{
+			name:  "roles under a table is not the top-level key",
+			in:    "# c\n[extra]\nroles = [\"x\"]\n",
+			roles: []string{"server"},
+			want:  "# c\nroles = [\"server\"]\n[extra]\nroles = [\"x\"]\n",
+		},
+		{
 			name:  "a commented roles line is not roles",
 			in:    "# roles = [\"x\"]\n",
 			roles: []string{"server"},
@@ -136,5 +143,30 @@ func TestWriteRoles(t *testing.T) {
 	data, _ := os.ReadFile(path)
 	if cfg, err = config.Load(dir, "cachyos", "moby-dick"); err != nil || !reflect.DeepEqual(cfg.Roles, []string{"develop", "server"}) {
 		t.Errorf("Load() roles after rewrite = %v (err %v), file:\n%s", cfg.Roles, err, data)
+	}
+}
+
+func TestWriteRoles_UnusualLayoutLeavesFileAlone(t *testing.T) {
+	dir := rolesRepo(t, "")
+	path := config.HostFile(dir, "moby-dick")
+	// The closing bracket in the comment ends the array early: the result
+	// would not parse, so nothing is written.
+	orig := "roles = [ # see ] below\n  \"desktop\",\n]\n"
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(orig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := config.WriteRoles(path, "moby-dick", []string{"develop"})
+	if err == nil || !strings.Contains(err.Error(), "edit it by hand") {
+		t.Fatalf("WriteRoles() error = %v, want 'edit it by hand'", err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != orig {
+		t.Errorf("host file changed to %q", data)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	if len(entries) != 1 {
+		t.Errorf("hosts dir has %d entries, want only the host file", len(entries))
 	}
 }

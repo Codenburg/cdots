@@ -71,7 +71,9 @@ layer over the same config, plan and apply code:
   machine gets, base plus the ticked roles (packages, AUR, Flatpaks, scripts,
   dotfiles). `enter` writes `roles = [...]` to
   `config/hosts/<hostname>.toml` (created if missing; an existing file keeps
-  everything else, comments included) and opens Apply setup.
+  everything else, comments included; if the file has a layout the rewrite
+  cannot handle, nothing is written and the TUI says to edit it by hand) and
+  opens Apply setup.
 - **Apply setup**: probes the machine and shows the plan grouped by package
   manager, AUR, Flatpak, scripts and dotfiles. `enter` (Apply everything)
   suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
@@ -189,9 +191,10 @@ A file already at the target is moved to
 Links left behind are removed: when the host stops picking a role, or a file
 is deleted from or moved within `home/`, the old symlink under `$HOME` still
 points into `<repo>/home/` but matches no current dotfile, and apply plans it
-as `unlink`. cdots only looks in the dirs under `$HOME` that mirror a dir of
-some `home/<layer>/` tree (without descending), and removes only symlinks
-whose destination is inside `<repo>/home/`; nothing else is touched.
+as `unlink` (before the links). cdots only looks in the dirs under `$HOME`
+that mirror a dir of some `home/<layer>/` tree (without descending), and
+removes only symlinks to files inside `<repo>/home/`, checked again right
+before removing; a symlink to a whole dir is yours and is left alone.
 
 ## What `cdots apply` does
 

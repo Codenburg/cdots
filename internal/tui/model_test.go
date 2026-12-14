@@ -272,7 +272,7 @@ func TestApplyScreen(t *testing.T) {
 		t.Fatal("enter with a plan returned nil, want the apply exec")
 	}
 
-	failed, _ := send(t, m, planMsg{err: errors.New("probe failed")})
+	failed, _ := send(t, m, planMsg{gen: m.gen, err: errors.New("probe failed")})
 	if failed.plan != nil || failed.loading || failed.planErr == nil {
 		t.Fatalf("planMsg with err: plan = %v loading = %v err = %v", failed.plan, failed.loading, failed.planErr)
 	}
@@ -351,5 +351,26 @@ func TestGroupPlan(t *testing.T) {
 
 	if n := pending(p.Items); n != 4 {
 		t.Fatalf("pending = %d, want 4", n)
+	}
+}
+
+// S6: a plan that answers an earlier request is ignored; only the latest one shows.
+func TestApplyIgnoresStalePlan(t *testing.T) {
+	f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}}}}
+	m, first := send(t, New(f.env()), keyEnter) // Apply setup: first request
+	oldMsg := runPlanCmd(t, first)
+	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	m, second := send(t, m, keyEnter) // Apply setup again: second request
+
+	stale, _ := send(t, m, oldMsg)
+	if !stale.loading || stale.plan != nil {
+		t.Fatalf("earlier planMsg applied: loading = %v plan = %v", stale.loading, stale.plan)
+	}
+	if _, c := send(t, stale, keyEnter); c != nil {
+		t.Fatal("enter after an earlier planMsg returned a cmd")
+	}
+	latest, _ := send(t, stale, runPlanCmd(t, second))
+	if latest.loading || latest.plan == nil {
+		t.Fatalf("latest planMsg: loading = %v plan = %v", latest.loading, latest.plan)
 	}
 }

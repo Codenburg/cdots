@@ -154,10 +154,11 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	}
 
 	steps, err := apply.Steps(p, cfg.Scripts, apply.Dotfiles{
-		Links:  links,
-		Home:   home,
-		Backup: dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
-		States: facts.Links,
+		RepoHome: filepath.Join(cfg.Dir, "home"),
+		Links:    links,
+		Home:     home,
+		Backup:   dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
+		States:   facts.Links,
 	})
 	if err != nil {
 		return err

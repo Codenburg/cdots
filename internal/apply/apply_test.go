@@ -224,12 +224,14 @@ func TestSteps_Links(t *testing.T) {
 
 func TestSteps_Unlink(t *testing.T) {
 	items := []plan.Item{{Kind: "link", Name: "~/.config/old/gone.conf", Status: plan.StatusUnlink}}
-	got, err := apply.Steps(plan.Plan{Items: items}, scripts, dots)
+	d := dots
+	d.RepoHome = "/repo/home"
+	got, err := apply.Steps(plan.Plan{Items: items}, scripts, d)
 	if err != nil {
 		t.Fatalf("Steps() unexpected error: %v", err)
 	}
 	want := []apply.Step{{Name: "unlink ~/.config/old/gone.conf", Link: &dotfiles.Op{
-		Home: "/home/u", Rel: ".config/old/gone.conf", Unlink: true,
+		Home: "/home/u", Rel: ".config/old/gone.conf", Source: "/repo/home", Unlink: true,
 	}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)

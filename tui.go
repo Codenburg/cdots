@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -32,6 +33,9 @@ var distroManagers = map[string][]string{
 
 // runTUI opens the interactive TUI on the repo cdots would use for apply.
 func runTUI() error {
+	if os.Geteuid() == 0 {
+		return errors.New("do not run cdots as root; run it as your normal user (apply calls sudo itself for the system package manager)")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err

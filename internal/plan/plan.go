@@ -62,7 +62,7 @@ var managers = map[string]string{
 // Build returns the plan for cfg and the dotfile links. A nil facts means
 // preview: every item is install and every link is link.
 // Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks,
-// scripts, links, stale links (unlink).
+// scripts, stale links (unlink), links.
 func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error) {
 	manager, ok := managers[cfg.Distro]
 	if !ok {
@@ -100,11 +100,12 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 	for _, s := range cfg.Scripts {
 		add("script", s.Name, facts.Scripts[s.Name])
 	}
-	for _, l := range links {
-		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
-	}
+	// Stale links go first: one may sit on the path of a new link.
 	for _, rel := range facts.Stale {
 		p.Items = append(p.Items, Item{Kind: "link", Name: dotfiles.Link{Rel: rel}.Name(), Status: StatusUnlink})
+	}
+	for _, l := range links {
+		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
 	}
 	return p, nil
 }

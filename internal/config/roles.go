@@ -58,6 +58,9 @@ func SetRoles(content string, roles []string) string {
 		lines = lines[:len(lines)-1]
 	}
 	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimSpace(l), "[") {
+			break // a table: roles is a top-level key
+		}
 		key, _, found := strings.Cut(l, "=")
 		if !found || strings.TrimSpace(key) != "roles" {
 			continue
@@ -87,7 +90,9 @@ func SetRoles(content string, roles []string) string {
 }
 
 // WriteRoles sets roles in the host file at path, creating it (with a short
-// header comment) when missing.
+// header comment) when missing. The new content must parse as a host file
+// with exactly those roles, or nothing is written; the file is replaced
+// atomically.
 func WriteRoles(path, host string, roles []string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -99,7 +104,28 @@ func WriteRoles(path, host string, roles []string) error {
 	} else if err != nil {
 		return fmt.Errorf("read host file: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(SetRoles(string(data), roles)), 0o644); err != nil {
+	content := SetRoles(string(data), roles)
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-*.toml")
+	if err != nil {
+		return fmt.Errorf("write host file: %w", err)
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write host file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("write host file: %w", err)
+	}
+	l, err := readLayer(tmp.Name(), kindHost)
+	if err != nil || !slices.Equal(l.Roles, roles) {
+		return fmt.Errorf("could not set roles in %s automatically (unusual layout); edit it by hand", path)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return fmt.Errorf("write host file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
 		return fmt.Errorf("write host file: %w", err)
 	}
 	return nil

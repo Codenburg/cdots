@@ -27,13 +27,14 @@ type Step struct {
 	Retry    []Step
 }
 
-// Dotfiles is what link steps need: the repo files, $HOME, this run's
+// Dotfiles is what link steps need: the repo's home dir, the repo files, $HOME, this run's
 // backup dir for replaced targets, and what Inspect saw at each target.
 type Dotfiles struct {
-	Links  []dotfiles.Link
-	Home   string
-	Backup string
-	States map[string]dotfiles.State // by Link.Rel
+	RepoHome string // <repo>/home: unlink removes only symlinks into it
+	Links    []dotfiles.Link
+	Home     string
+	Backup   string
+	States   map[string]dotfiles.State // by Link.Rel
 }
 
 // installCommand returns the command that installs names of a batched kind.
@@ -138,7 +139,7 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 			})
 		case "link":
 			if it.Status == plan.StatusUnlink {
-				op := &dotfiles.Op{Home: dots.Home, Rel: strings.TrimPrefix(it.Name, "~/"), Unlink: true}
+				op := &dotfiles.Op{Home: dots.Home, Rel: strings.TrimPrefix(it.Name, "~/"), Source: dots.RepoHome, Unlink: true}
 				steps = append(steps, Step{Name: it.Status + " " + it.Name, Link: op})
 				continue
 			}

@@ -42,7 +42,7 @@ type Op struct {
 	Source string // absolute repo file
 	Backup string // this run's backup dir when the target must move; empty otherwise
 	Err    error  // why the target could not be inspected; Run fails with it and touches nothing
-	Unlink bool   // remove the symlink at the target (see Stale); Source and Backup are unused
+	Unlink bool   // remove the symlink at the target (see Stale); Source is then the repo's home dir
 }
 
 // List returns the regular files under dir/home/<layer> for each layer in
@@ -125,8 +125,8 @@ func Inspect(home string, links []Link) map[string]State {
 // that point into dir/home/ but are not in links: left behind by a role the
 // host no longer picks, or by a file removed or moved in the repo. It looks
 // only in the dirs under $HOME that match a dir of any home/<layer>/ tree
-// (chosen or not), without descending, and skips what it cannot read. The
-// result is sorted.
+// (chosen or not), without descending, and skips what it cannot read.
+// Symlinks to directories are never stale. The result is sorted.
 func Stale(dir, home string, links []Link) []string {
 	repoHome := filepath.Join(dir, "home") + string(filepath.Separator)
 	current := map[string]bool{}
@@ -168,6 +168,10 @@ func Stale(dir, home string, links []Link) []string {
 			if err != nil || current[target] || !strings.HasPrefix(dest, repoHome) {
 				continue
 			}
+			// A link to a whole dir (stow style) is the user's; leave it.
+			if info, err := os.Stat(dest); err == nil && info.IsDir() {
+				continue
+			}
 			stale = append(stale, target)
 		}
 	}
@@ -189,7 +193,8 @@ func BackupDir(stateHome string, now time.Time) string {
 	return filepath.Join(stateHome, "cdots", "backup", now.Format("20060102-150405"))
 }
 
-// Run, for an Unlink op, removes the symlink at the target and nothing else.
+// Run, for an Unlink op, removes the symlink at the target and nothing else,
+// and only while it still points into Source (a missing target is done).
 // Otherwise it creates the target's parent dirs, moves an existing target into the
 // backup dir when Backup is set, and creates the symlink. It never deletes or
 // overwrites anything: an existing backup path or a failed move stops it with
@@ -197,12 +202,15 @@ func BackupDir(stateHome string, now time.Time) string {
 func (o Op) Run(w io.Writer) error {
 	target := filepath.Join(o.Home, o.Rel)
 	if o.Unlink {
-		info, err := os.Lstat(target)
-		if err != nil {
-			return fmt.Errorf("inspect %s: %w", target, err)
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			return fmt.Errorf("%s is no longer a symlink, left untouched", target)
+		dest, err := os.Readlink(target)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintf(w, "==> unlink %s (already gone)\n", o.short(target))
+			return nil
+		case err != nil:
+			return fmt.Errorf("%s is no longer a symlink, left untouched: %w", target, err)
+		case !strings.HasPrefix(dest, o.Source+string(filepath.Separator)):
+			return fmt.Errorf("%s now points to %s, outside %s; left untouched", target, dest, o.Source)
 		}
 		fmt.Fprintf(w, "==> unlink %s\n", o.short(target))
 		return os.Remove(target)
