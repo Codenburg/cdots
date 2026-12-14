@@ -134,20 +134,30 @@ func TestStale(t *testing.T) {
 	write(src("develop/.config/fish/conf.d/fnm.fish"))
 	write(src("base/.bashrc"))
 
+	write(src("server/.config/srv.conf"))
+
 	symlink(src("base/.config/fish/config.fish"), ".config/fish/config.fish")            // current link
 	symlink(src("develop/.config/fish/conf.d/fnm.fish"), ".config/fish/conf.d/fnm.fish") // role no longer picked
-	symlink(src("base/.config/fish/conf.d/old.fish"), ".config/fish/conf.d/old.fish")    // file gone from the repo
-	symlink(src("base/.gone"), ".gone")                                                  // $HOME top level
-	symlink("/etc/fish/x.fish", ".config/fish/conf.d/x.fish")                            // not into the repo
-	symlink(src("base/.config/fish/deep/a"), ".config/fish/conf.d/sub/a")                // dir not in the repo tree
-	write(filepath.Join(home, ".config/fish/conf.d/plain.fish"))                         // regular file
+	symlink(src("server/.config/srv.conf"), ".config/srv.conf")                          // role never picked
+	// Only paths of files in some home/<layer>/ are checked: these are left
+	// alone even though they point into the repo.
+	symlink(src("base/.config/fish/conf.d/old.fish"), ".config/fish/conf.d/old.fish") // file gone from the repo
+	symlink(src("base/.gone"), ".gone")
+	// A known path that points elsewhere, or is a regular file, is not stale.
+	symlink("/etc/hosts", ".bashrc")
+	write(filepath.Join(home, ".config/alacritty/alacritty.toml"))
+	write(src("desktop/.config/alacritty/alacritty.toml"))
+	// A known path reached through a dir symlink into the repo is the repo
+	// file itself, not a symlink.
+	symlink(src("develop/.config/fish"), ".config/whole")
+	write(src("develop/.config/whole/x.fish"))
 
 	links, err := dotfiles.List(repo, []string{"base"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := dotfiles.Stale(repo, home, links)
-	want := []string{".config/fish/conf.d/fnm.fish", ".config/fish/conf.d/old.fish", ".gone"}
+	want := []string{".config/fish/conf.d/fnm.fish", ".config/srv.conf"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Stale() = %v, want %v", got, want)
 	}

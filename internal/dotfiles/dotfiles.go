@@ -10,7 +10,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -122,58 +121,44 @@ func Inspect(home string, links []Link) map[string]State {
 }
 
 // Stale returns the targets, as slash paths relative to home, of symlinks
-// that point into dir/home/ but are not in links: left behind by a role the
-// host no longer picks, or by a file removed or moved in the repo. It looks
-// only in the dirs under $HOME that match a dir of any home/<layer>/ tree
-// (chosen or not), without descending, and skips what it cannot read.
-// Symlinks to directories are never stale. The result is sorted.
+// left behind by a role the host no longer picks: the paths checked are
+// exactly the files under every dir/home/<layer>/ (chosen or not) that are
+// not in links, and one is stale when $HOME has a symlink there pointing
+// into dir/home/ at something that is not a directory. Nothing else under
+// $HOME is read. The result is sorted.
 func Stale(dir, home string, links []Link) []string {
-	repoHome := filepath.Join(dir, "home") + string(filepath.Separator)
+	repoHome := filepath.Join(dir, "home")
 	current := map[string]bool{}
 	for _, l := range links {
 		current[l.Rel] = true
 	}
-	dirs := map[string]bool{}
-	layers, _ := os.ReadDir(filepath.Join(dir, "home"))
+	known := map[string]bool{}
+	layers, _ := os.ReadDir(repoHome)
 	for _, layer := range layers {
 		if !layer.IsDir() {
 			continue
 		}
-		root := filepath.Join(dir, "home", layer.Name())
+		root := filepath.Join(repoHome, layer.Name())
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || !d.IsDir() {
+			if err != nil || !d.Type().IsRegular() {
 				return nil
 			}
-			if rel, err := filepath.Rel(root, path); err == nil {
-				dirs[filepath.ToSlash(rel)] = true
+			if rel, err := filepath.Rel(root, path); err == nil && !current[filepath.ToSlash(rel)] {
+				known[filepath.ToSlash(rel)] = true
 			}
 			return nil
 		})
 	}
-	var stale []string
-	for rel := range dirs {
-		entries, err := os.ReadDir(filepath.Join(home, rel))
-		if err != nil {
+	stale := []string{}
+	for rel := range known {
+		dest, err := os.Readlink(filepath.Join(home, rel))
+		if err != nil || !strings.HasPrefix(dest, repoHome+string(filepath.Separator)) {
 			continue
 		}
-		for _, e := range entries {
-			if e.Type()&fs.ModeSymlink == 0 {
-				continue
-			}
-			target := path.Join(rel, e.Name())
-			if rel == "." {
-				target = e.Name()
-			}
-			dest, err := os.Readlink(filepath.Join(home, target))
-			if err != nil || current[target] || !strings.HasPrefix(dest, repoHome) {
-				continue
-			}
-			// A link to a whole dir (stow style) is the user's; leave it.
-			if info, err := os.Stat(dest); err == nil && info.IsDir() {
-				continue
-			}
-			stale = append(stale, target)
+		if info, err := os.Stat(dest); err == nil && info.IsDir() {
+			continue
 		}
+		stale = append(stale, rel)
 	}
 	sort.Strings(stale)
 	return stale

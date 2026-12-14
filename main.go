@@ -38,8 +38,8 @@ Usage:
         file) is symlinked to the same path under $HOME;
         whatever is already there first moves to
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
-        Symlinks into the repo's home/ that match no current file (a role
-        the host dropped, a file removed from home/) are removed.
+        Symlinks left at the paths of files of roles the host no longer
+        picks (pointing into the repo's home/) are removed.
         --dry-run prints the plan
         (ok / install / link / replace / unlink per item) and changes nothing.
         --distro only works with --dry-run: it previews another distro's

@@ -188,13 +188,14 @@ The same file in two of those dirs is an error.
 A file already at the target is moved to
 `${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/` first.
 
-Links left behind are removed: when the host stops picking a role, or a file
-is deleted from or moved within `home/`, the old symlink under `$HOME` still
-points into `<repo>/home/` but matches no current dotfile, and apply plans it
-as `unlink` (before the links). cdots only looks in the dirs under `$HOME`
-that mirror a dir of some `home/<layer>/` tree (without descending), and
-removes only symlinks to files inside `<repo>/home/`, checked again right
-before removing; a symlink to a whole dir is yours and is left alone.
+Links left behind are removed: when the host stops picking a role, the old
+symlinks under `$HOME` for that role's files still point into
+`<repo>/home/`, and apply plans them as `unlink` (before the links). cdots
+checks only the exact paths of the files under every `home/<layer>/` (picked
+or not); it never scans the rest of `$HOME`. It removes a symlink only when it
+points to a file inside `<repo>/home/`, checked again right before removing;
+a symlink to a whole dir is yours and is left alone. A link to a file you
+deleted from the repo is not found this way; remove it by hand.
 
 ## What `cdots apply` does
 
