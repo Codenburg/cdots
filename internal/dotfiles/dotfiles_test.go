@@ -225,7 +225,7 @@ func TestInspect_OtherCheckout(t *testing.T) {
 	repo, other, plain, home := filepath.Join(root, "repo"), filepath.Join(root, "other"), filepath.Join(root, "plain"), filepath.Join(root, "home")
 	for _, f := range []string{
 		"repo/config/base.toml", "repo/home/base/" + rel, "repo/home/develop/" + rel,
-		"other/config/base.toml", "other/home/develop/" + rel,
+		"other/config/base.toml", "other/home/develop/" + rel, "other/home/home/" + rel,
 		"plain/home/base/" + rel, // no config/base.toml
 		"home/.config/fish/.keep",
 	} {
@@ -238,6 +238,7 @@ func TestInspect_OtherCheckout(t *testing.T) {
 		want string
 	}{
 		{name: "absolute link into another checkout", dest: filepath.Join(other, "home/develop", rel), want: other},
+		{name: "link into another checkout's layer named home", dest: filepath.Join(other, "home/home", rel), want: other},
 		{name: "relative link into another checkout", dest: "../../../other/home/develop/" + rel, want: other},
 		{name: "link into this checkout's other layer is not another checkout", dest: filepath.Join(repo, "home/develop", rel)},
 		{name: "link into a dir without config/base.toml", dest: filepath.Join(plain, "home/base", rel)},

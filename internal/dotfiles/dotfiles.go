@@ -159,7 +159,7 @@ func checkoutOf(path, rel string) string {
 		return ""
 	}
 	homeDir := filepath.Dir(layerDir)
-	if filepath.Base(homeDir) != "home" || filepath.Base(layerDir) == "home" {
+	if filepath.Base(homeDir) != "home" {
 		return ""
 	}
 	return filepath.Dir(homeDir)

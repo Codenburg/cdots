@@ -78,6 +78,12 @@ if [ -n "$missing" ]; then
   esac
 fi
 
+is_checkout() { [ -f "$1/config/base.toml" ]; }
+# is_git_top DIR: DIR is a git checkout's top level (not just inside one).
+is_git_top() {
+  [ "$(git -C "$1" rev-parse --show-toplevel 2>/dev/null)" = "$(cd -P "$1" && pwd -P)" ]
+}
+
 # Print, one line per link, the cdots git checkout each dotfile link under
 # $HOME points into: a symlink at ~/<path> to <dir>/home/<layer>/<path>,
 # where <dir> holds config/base.toml and is a git checkout's top level. Only
@@ -85,7 +91,7 @@ fi
 link_checkouts() {
   {
     find "$HOME" -mindepth 1 -maxdepth 1 -name '.*' -type l
-    if [ -d "$HOME/.config" ]; then find "$HOME/.config" -type l; fi
+    if [ -d "$HOME/.config" ]; then find -H "$HOME/.config" -type l; fi
   } 2>/dev/null | while IFS= read -r link; do
     rel=${link#"$HOME"/}
     target=$(readlink "$link") || continue
@@ -93,13 +99,11 @@ link_checkouts() {
     layer=${target%/"$rel"} && layer=${layer##*/} # one path component
     case "$target" in */home/"$layer"/"$rel") ;; *) continue ;; esac
     d=$(cd -P "${target%/home/"$layer"/"$rel"}" 2>/dev/null && pwd -P) || continue
-    [ -f "$d/config/base.toml" ] || continue
-    [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ] && echo "$d"
+    is_checkout "$d" && is_git_top "$d" && echo "$d"
   done
   return 0
 }
 
-is_checkout() { [ -f "$1/config/base.toml" ]; }
 
 # Pick the checkout (see the header); pull=1 when it is reused, not cloned.
 repo=""
@@ -123,7 +127,9 @@ if ! is_checkout "$repo"; then
   echo "bootstrap: $repo exists but is not a cdots checkout (no config/base.toml)" >&2
   exit 1
 fi
-if [ -n "$pull" ]; then
+if [ -n "$pull" ] && ! is_git_top "$repo"; then
+  echo "bootstrap: warning: $repo is not a git checkout's top level; building it without pulling" >&2
+elif [ -n "$pull" ]; then
   echo "bootstrap: updating $repo (git pull --ff-only)"
   git -C "$repo" pull --ff-only || echo "bootstrap: warning: git pull failed in $repo; building it as it is" >&2
 fi

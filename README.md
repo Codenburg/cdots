@@ -36,7 +36,8 @@ first of:
 4. `${CDOTS_DIR:-~/cdots}`, cloned there when it does not exist.
 
 A checkout bootstrap reuses (1, 3 or 4 when it already exists) gets a
-`git pull --ff-only` before the build; when the pull fails (offline, local
+`git pull --ff-only` before the build when it is a git checkout's top level
+(otherwise bootstrap warns and builds it without pulling); when the pull fails (offline, local
 commits, a branch without upstream) bootstrap warns and builds it as it is.
 A host with no host file yet starts on
 Profiles, so you pick its roles first. When piped (`curl ... | sh`), stdin is
