@@ -75,6 +75,26 @@ fi
 cd "$repo"
 # GOTOOLCHAIN=auto: an older distro go (Fedora pins local) fetches the go.mod toolchain.
 CGO_ENABLED=0 GOTOOLCHAIN=auto go build -o cdots .
+
+# Warn when dotfile links point into another cdots checkout: a link at
+# ~/<path> to <dir>/home/<layer>/<path>, for a file this repo also has.
+here=$(pwd -P)
+others=$(find home -mindepth 2 ! -type d | while IFS= read -r f; do
+  f=${f#home/}
+  rel=${f#*/}
+  target=$(readlink "$HOME/$rel") || continue
+  case "$target" in /*) ;; *) target=$(dirname "$HOME/$rel")/$target ;; esac
+  layer=${target%/"$rel"} && layer=${layer##*/} # one path component
+  case "$target" in */home/"$layer"/"$rel") ;; *) continue ;; esac
+  dir=${target%/home/"$layer"/"$rel"}
+  dir=$(cd -P "$dir" 2>/dev/null && pwd -P) || dir=${target%/home/"$layer"/"$rel"}
+  [ "$dir" = "$here" ] || echo "$dir"
+done | sort | uniq -c)
+if [ -n "$others" ]; then
+  echo "bootstrap: warning: dotfile links point into another cdots checkout (links, checkout):" >&2
+  echo "$others" >&2
+  echo "bootstrap: applying from $here replaces the ones this host links" >&2
+fi
 if [ -z "$yes" ] && [ "$#" -eq 0 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
   exec ./cdots </dev/tty
 fi

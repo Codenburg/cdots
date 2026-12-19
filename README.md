@@ -42,6 +42,12 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 
 `--dry-run` makes cdots only print the plan, but bootstrap itself still
 installs missing `git`/`go`, clones and builds first.
+
+Before the TUI or apply, bootstrap warns (on stderr; with the TUI, visible
+again after quitting) when the `$HOME` links of this checkout's dotfiles point into another cdots
+checkout, listing each checkout with its number of links. Applying from the
+checkout bootstrap uses replaces the links this host gets (they show as
+`replace` in the plan).
 On CachyOS, the first bootstrap (when `git`/`go` are missing) and any apply
 that installs something run a full `pacman -Syu` system upgrade (see
 [What `cdots apply` does](#what-cdots-apply-does)).
