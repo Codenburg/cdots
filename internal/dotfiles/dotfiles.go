@@ -103,17 +103,19 @@ func (s *linkSet) add(layer string, l Link) error {
 // Layers holds the files of each home/<layer>/ dir, read once.
 type Layers map[string][]Link
 
-// ReadLayers lists the files of each layer on its own (see List).
-func ReadLayers(dir string, layers []string) (Layers, error) {
+// ReadLayers lists each layer independently, keeping errors for drafts that pick it.
+func ReadLayers(dir string, layers []string) (Layers, map[string]error) {
 	ls := Layers{}
+	errs := map[string]error{}
 	for _, layer := range layers {
 		links, err := List(dir, []string{layer})
 		if err != nil {
-			return nil, err
+			errs[layer] = err
+			continue
 		}
 		ls[layer] = links
 	}
-	return ls, nil
+	return ls, errs
 }
 
 // Links is List for layers, from what was read and without I/O; a layer

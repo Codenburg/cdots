@@ -67,6 +67,11 @@ func TestProfileSnapshot(t *testing.T) {
 		local: &local,
 	}
 	installed := &plan.Facts{NativeManager: true, Native: map[string]bool{"git": true}}
+	denied := errors.New("home/server: permission denied")
+	snap.layerErr = map[string]error{"server": denied}
+	if _, err := snap.plan([]string{"server"}, installed); err != denied {
+		t.Errorf("unreadable role: got %v, want %v", err, denied)
+	}
 	it := func(kind, name, status string) plan.Item { return plan.Item{Kind: kind, Name: name, Status: status} }
 
 	p, err := snap.plan([]string{"desktop"}, installed)

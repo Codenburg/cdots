@@ -73,9 +73,9 @@ func TestLayers(t *testing.T) {
 	for _, rel := range []string{"base/.bashrc", "base/.vimrc", "desktop/.bashrc", "develop/.gitconfig"} {
 		writeFile(t, filepath.Join(repo, "home", rel), "x")
 	}
-	ls, err := dotfiles.ReadLayers(repo, []string{"base", "desktop", "develop"})
-	if err != nil {
-		t.Fatalf("ReadLayers() unexpected error: %v", err)
+	ls, errs := dotfiles.ReadLayers(repo, []string{"base", "desktop", "develop"})
+	if len(errs) != 0 {
+		t.Fatalf("ReadLayers() unexpected errors: %v", errs)
 	}
 	want, _ := dotfiles.List(repo, []string{"base", "develop"})
 	if got, err := ls.Links([]string{"base", "develop"}); err != nil || !reflect.DeepEqual(got, want) {

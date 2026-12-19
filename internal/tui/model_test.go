@@ -406,6 +406,16 @@ func TestProfilesSave(t *testing.T) {
 	if f.detects != 2 || f.plans != 0 || f.probes != 1 {
 		t.Fatalf("detects = %d plans = %d probes = %d, want 2, 0, 1", f.detects, f.plans, f.probes)
 	}
+	for _, queued := range []tea.KeyPressMsg{keyEnter, keySpace, keyEsc} {
+		m, cmd = send(t, m, queued)
+		if cmd != nil || len(f.saves) != 1 || m.screen != screenProfiles || !slices.Equal(m.chosen(), f.saves[0]) {
+			t.Fatalf("queued %s: cmd=%v saves=%v screen=%v draft=%v", queued, cmd != nil, f.saves, m.screen, m.chosen())
+		}
+	}
+	m, _ = send(t, m, applyDoneMsg{})
+	if m, cmd = send(t, m, keyP); m.screen != screenProfiles || cmd == nil {
+		t.Fatal("Profiles did not reopen after installation")
+	}
 }
 
 // S3: with nothing to install, enter saves and returns to the menu.

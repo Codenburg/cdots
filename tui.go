@@ -117,6 +117,7 @@ func probeInstalled(dir, distro, host string, roles []string, warn io.Writer) (*
 type profileSnapshot struct {
 	config   func(roles []string) (*config.Config, error) // config.Inputs.Config
 	layers   dotfiles.Layers                              // base and every role
+	layerErr map[string]error                             // traversal errors by layer
 	states   map[string]dotfiles.State                    // targets by Link.Source, from each layer's own Inspect
 	stale    []string                                     // dotfiles.Stale with no links: the stale ones when nothing is linked
 	monitors []display.Monitor
@@ -134,11 +135,8 @@ func loadProfiles(dir, distro, host string, roles []string) (*profileSnapshot, e
 	if err != nil {
 		return nil, err
 	}
-	layers, err := dotfiles.ReadLayers(dir, append([]string{"base"}, roles...))
-	if err != nil {
-		return nil, err
-	}
-	s := &profileSnapshot{config: in.Config, layers: layers, states: map[string]dotfiles.State{},
+	layers, errs := dotfiles.ReadLayers(dir, append([]string{"base"}, roles...))
+	s := &profileSnapshot{config: in.Config, layers: layers, layerErr: errs, states: map[string]dotfiles.State{},
 		stale: dotfiles.Stale(dir, home, nil), monitors: display.Monitors("/sys")}
 	for _, links := range layers {
 		states := dotfiles.Inspect(home, links)
@@ -164,7 +162,13 @@ func (s *profileSnapshot) plan(roles []string, installed *plan.Facts) (plan.Plan
 	if err != nil {
 		return plan.Plan{}, err
 	}
-	links, err := s.layers.Links(append([]string{"base"}, cfg.Roles...))
+	picked := append([]string{"base"}, cfg.Roles...)
+	for _, layer := range picked {
+		if err := s.layerErr[layer]; err != nil {
+			return plan.Plan{}, err
+		}
+	}
+	links, err := s.layers.Links(picked)
 	if err != nil {
 		return plan.Plan{}, err
 	}

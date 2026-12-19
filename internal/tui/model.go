@@ -149,6 +149,7 @@ type Model struct {
 	installedWarn string
 	installedErr  error
 	probing       bool
+	installing    bool // ignore queued keys until the Profiles installation returns
 	epoch         int
 
 	loading bool // apply: the plan is being built
@@ -225,6 +226,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case applyDoneMsg:
+		m.installing = false
 		m.epoch++
 		m.installed, m.installedWarn, m.installedErr, m.probing = nil, "", nil, false
 		m.sys = m.env.Detect()
@@ -236,6 +238,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyPressMsg:
+		if m.installing {
+			return m, nil
+		}
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
@@ -383,6 +388,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.status = ""
+		m.installing = true
 		return m, m.install(m.env.ApplyArgv)
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
