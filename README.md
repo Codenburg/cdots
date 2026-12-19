@@ -22,10 +22,23 @@ or, without cloning first (needs the repo pushed to GitHub):
 curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh | sh
 ```
 
-`bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
-it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` inside
-that checkout (fetching the Go toolchain `go.mod` asks for when the distro's
-is older) and then opens the [TUI](#tui). A host with no host file yet starts on
+`bootstrap.sh` installs `git` and `go` if they are missing, picks a checkout,
+builds `./cdots` inside it (fetching the Go toolchain `go.mod` asks for when
+the distro's is older) and then opens the [TUI](#tui). The checkout is the
+first of:
+
+1. `--dir DIR`, cloned there when `DIR` does not exist;
+2. the checkout `bootstrap.sh` lives in (`sh cdots/bootstrap.sh`);
+3. the cdots checkout your dotfiles are already linked from: the `$HOME`
+   symlinks (`~/.*` and under `~/.config`) pointing at
+   `<dir>/home/<layer>/<same path>`, where `<dir>` holds `config/base.toml`
+   and is a git checkout (with several, the one with most links);
+4. `${CDOTS_DIR:-~/cdots}`, cloned there when it does not exist.
+
+A checkout bootstrap reuses (1, 3 or 4 when it already exists) gets a
+`git pull --ff-only` before the build; when the pull fails (offline, local
+commits, a branch without upstream) bootstrap warns and builds it as it is.
+A host with no host file yet starts on
 Profiles, so you pick its roles first. When piped (`curl ... | sh`), stdin is
 the script, so the TUI reads the keyboard from `/dev/tty`.
 
@@ -43,11 +56,16 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 `--dry-run` makes cdots only print the plan, but bootstrap itself still
 installs missing `git`/`go`, clones and builds first.
 
+`--dir` is bootstrap's own (it is not passed to `cdots apply`), so
+`sh cdots/bootstrap.sh --dir DIR` still opens the TUI.
+
 Before the TUI or apply, bootstrap warns (on stderr; with the TUI, visible
-again after quitting) when the `$HOME` links of this checkout's dotfiles point into another cdots
-checkout, listing each checkout with its number of links. Applying from the
-checkout bootstrap uses replaces the links this host gets (they show as
-`replace` in the plan).
+again after quitting) when dotfile links point into a cdots checkout other
+than the one it uses (with `--dir`, the script's own checkout, or links
+split between checkouts), listing each checkout with its number of links. Applying then
+relinks the ones this host gets to the checkout in use; the TUI says so too
+(see [TUI](#tui)).
+
 On CachyOS, the first bootstrap (when `git`/`go` are missing) and any apply
 that installs something run a full `pacman -Syu` system upgrade (see
 [What `cdots apply` does](#what-cdots-apply-does)).

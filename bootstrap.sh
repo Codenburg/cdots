@@ -1,12 +1,19 @@
 #!/bin/sh
-# Fresh machine: install git and go if missing, get the cdots repo, build
-# cdots, then open the cdots TUI or run `cdots apply`.
+# Fresh machine: install git and go if missing, find or get the cdots repo,
+# build cdots, then open the cdots TUI or run `cdots apply`.
 #
 #   sh bootstrap.sh              # set up this machine in the TUI
 #   sh bootstrap.sh --yes        # no TUI: run `cdots apply`
+#   sh bootstrap.sh --dir DIR    # use (or clone into) this checkout
 #   sh bootstrap.sh --dry-run    # print the plan (bootstrap itself still
 #                                # installs missing git/go, clones and builds)
 #   curl -fsSL <url>/bootstrap.sh | sh -s -- --dry-run   # piped: pass args after -s --
+#
+# Checkout, first match: --dir DIR (cloned when missing); the checkout this
+# script lives in; the cdots git checkout the $HOME dotfile links point into
+# (the one with most links); else ${CDOTS_DIR:-~/cdots} (cloned when
+# missing). A checkout it did not just clone, other than its own, gets a
+# `git pull --ff-only` first (a failed pull is a warning).
 #
 # With no arguments and a terminal (/dev/tty opens and stdout is a terminal)
 # it opens the TUI, reading keys from /dev/tty since a piped script's stdin
@@ -17,12 +24,28 @@
 # dnf --refresh, apt-get update), only when something is missing.
 set -eu
 
-# Drop --yes from the arguments; the rest go to `cdots apply`.
+# Drop --yes and --dir DIR from the arguments; the rest go to `cdots apply`.
 yes=""
+dir=""
+dir_set=""
+want_dir=""
 for arg; do
   shift
-  if [ "$arg" = --yes ]; then yes=1; else set -- "$@" "$arg"; fi
+  if [ -n "$want_dir" ]; then
+    dir=$arg want_dir=""
+    continue
+  fi
+  case "$arg" in
+    --yes) yes=1 ;;
+    --dir | -dir) dir_set=1 want_dir=1 ;;
+    --dir=* | -dir=*) dir_set=1 dir=${arg#*=} ;;
+    *) set -- "$@" "$arg" ;;
+  esac
 done
+if [ -n "$want_dir" ] || { [ -n "$dir_set" ] && [ -z "$dir" ]; }; then
+  echo "bootstrap: --dir needs a directory" >&2
+  exit 1
+fi
 
 . /etc/os-release
 case "${ID:-}" in
@@ -55,45 +78,70 @@ if [ -n "$missing" ]; then
   esac
 fi
 
-# Use the checkout this script lives in; otherwise clone (or reuse) the repo.
+# Print, one line per link, the cdots git checkout each dotfile link under
+# $HOME points into: a symlink at ~/<path> to <dir>/home/<layer>/<path>,
+# where <dir> holds config/base.toml and is a git checkout's top level. Only
+# ~/.* and the symlinks under ~/.config are read.
+link_checkouts() {
+  {
+    find "$HOME" -mindepth 1 -maxdepth 1 -name '.*' -type l
+    if [ -d "$HOME/.config" ]; then find "$HOME/.config" -type l; fi
+  } 2>/dev/null | while IFS= read -r link; do
+    rel=${link#"$HOME"/}
+    target=$(readlink "$link") || continue
+    case "$target" in /*) ;; *) target=$(dirname "$link")/$target ;; esac
+    layer=${target%/"$rel"} && layer=${layer##*/} # one path component
+    case "$target" in */home/"$layer"/"$rel") ;; *) continue ;; esac
+    d=$(cd -P "${target%/home/"$layer"/"$rel"}" 2>/dev/null && pwd -P) || continue
+    [ -f "$d/config/base.toml" ] || continue
+    [ "$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)" = "$d" ] && echo "$d"
+  done
+  return 0
+}
+
+is_checkout() { [ -f "$1/config/base.toml" ]; }
+
+# Pick the checkout (see the header); pull=1 when it is reused, not cloned.
 repo=""
-if [ -f "$0" ]; then
-  here=$(cd "$(dirname "$0")" && pwd)
-  [ -f "$here/config/base.toml" ] && repo=$here
+pull=""
+if [ -n "$dir_set" ]; then
+  repo=$dir
+  if [ -e "$repo" ]; then pull=1; else git clone https://github.com/Codenburg/cdots.git "$repo"; fi
+elif [ -f "$0" ] && is_checkout "$(cd "$(dirname "$0")" && pwd)"; then
+  repo=$(cd "$(dirname "$0")" && pwd)
+else
+  in_use=$(link_checkouts | sort | uniq -c | sort -k1,1nr -k2 | head -n 1 | sed 's/^ *[0-9]* //')
+  if [ -n "$in_use" ]; then
+    echo "bootstrap: using $in_use, the cdots checkout your dotfile links point into"
+    repo=$in_use pull=1
+  else
+    repo=${CDOTS_DIR:-$HOME/cdots}
+    if [ -e "$repo" ]; then pull=1; else git clone https://github.com/Codenburg/cdots.git "$repo"; fi
+  fi
 fi
-if [ -z "$repo" ]; then
-  repo=${CDOTS_DIR:-$HOME/cdots}
-  if [ ! -e "$repo" ]; then
-    git clone https://github.com/Codenburg/cdots.git "$repo"
-  fi
-  if [ ! -f "$repo/config/base.toml" ]; then
-    echo "bootstrap: $repo exists but is not a cdots checkout (no config/base.toml)" >&2
-    exit 1
-  fi
+if ! is_checkout "$repo"; then
+  echo "bootstrap: $repo exists but is not a cdots checkout (no config/base.toml)" >&2
+  exit 1
+fi
+if [ -n "$pull" ]; then
+  echo "bootstrap: updating $repo (git pull --ff-only)"
+  git -C "$repo" pull --ff-only || echo "bootstrap: warning: git pull failed in $repo; building it as it is" >&2
 fi
 
 cd "$repo"
 # GOTOOLCHAIN=auto: an older distro go (Fedora pins local) fetches the go.mod toolchain.
 CGO_ENABLED=0 GOTOOLCHAIN=auto go build -o cdots .
 
-# Warn when dotfile links point into another cdots checkout: a link at
-# ~/<path> to <dir>/home/<layer>/<path>, for a file this repo also has.
+# Warn when dotfile links point into another cdots checkout (--dir or this
+# script's own checkout can differ from the one in use).
 here=$(pwd -P)
-others=$(find home -mindepth 2 ! -type d | while IFS= read -r f; do
-  f=${f#home/}
-  rel=${f#*/}
-  target=$(readlink "$HOME/$rel") || continue
-  case "$target" in /*) ;; *) target=$(dirname "$HOME/$rel")/$target ;; esac
-  layer=${target%/"$rel"} && layer=${layer##*/} # one path component
-  case "$target" in */home/"$layer"/"$rel") ;; *) continue ;; esac
-  dir=${target%/home/"$layer"/"$rel"}
-  dir=$(cd -P "$dir" 2>/dev/null && pwd -P) || dir=${target%/home/"$layer"/"$rel"}
-  [ "$dir" = "$here" ] || echo "$dir"
+others=$(link_checkouts | while IFS= read -r d; do
+  [ "$d" = "$here" ] || echo "$d"
 done | sort | uniq -c)
 if [ -n "$others" ]; then
   echo "bootstrap: warning: dotfile links point into another cdots checkout (links, checkout):" >&2
   echo "$others" >&2
-  echo "bootstrap: applying from $here replaces the ones this host links" >&2
+  echo "bootstrap: applying from $here relinks the ones this host links to $here" >&2
 fi
 if [ -z "$yes" ] && [ "$#" -eq 0 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
   exec ./cdots </dev/tty
