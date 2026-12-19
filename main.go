@@ -44,8 +44,10 @@ Usage:
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
         Symlinks left at the paths of files of roles the host no longer
         picks (pointing into the repo's home/) are removed.
-        When the host file sets display, ~/.config/alacritty/local.toml is
-        written for that size (only when its content differs).
+        Where ~/.config/alacritty/alacritty.toml is linked,
+        ~/.config/alacritty/local.toml is written for the host file's
+        display size, else the size suggested from the monitor, else medium
+        (only when its content differs).
         --dry-run prints the plan
         (ok / install / link / replace / unlink / write per item) and
         changes nothing.
@@ -154,7 +156,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, home, links, facts := st.cfg, st.home, st.links, st.facts
+	cfg, home, links, facts, files := st.cfg, st.home, st.links, st.facts, st.files
 	p, err := plan.Skip(st.plan, skipFlag)
 	if err != nil {
 		return fmt.Errorf("apply: %w", err)
@@ -176,7 +178,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		Home:     home,
 		Backup:   dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
 		States:   facts.Links,
-		Files:    generatedFiles(cfg),
+		Files:    files,
 	})
 	if err != nil {
 		return err
@@ -206,6 +208,7 @@ type prepared struct {
 	links []dotfiles.Link
 	facts *plan.Facts // nil when previewing another distro
 	plan  plan.Plan
+	files map[string]string // generatedFiles for the effective display size
 }
 
 // prepare loads the config, probes this machine (unless distro previews
@@ -223,6 +226,8 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 	if err != nil {
 		return nil, err
 	}
+	size, _ := display.Effective(cfg.Display, display.Monitors("/sys"))
+	files := generatedFiles(size)
 	var facts *plan.Facts // nil previews another distro: nothing is probed
 	if cfg.Distro == detected {
 		if facts, err = probe.Run(cfg, warn); err != nil {
@@ -230,27 +235,22 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 		}
 		facts.Links = dotfiles.Inspect(home, links)
 		facts.Stale = dotfiles.Stale(cfg.Dir, home, links)
-		if content, ok := generatedFiles(cfg)["~/"+display.Target]; ok {
-			data, err := os.ReadFile(filepath.Join(home, display.Target))
-			facts.DisplayOK = err == nil && string(data) == content
-		}
+		data, err := os.ReadFile(filepath.Join(home, display.Target))
+		facts.DisplayOK = err == nil && string(data) == files["~/"+display.Target]
 	}
 	p, err := plan.Build(cfg, links, facts)
 	if err != nil {
 		return nil, err
 	}
 	p.Profile = profileName(cfg) // same as cdots info
-	return &prepared{cfg: cfg, home: home, links: links, facts: facts, plan: p}, nil
+	return &prepared{cfg: cfg, home: home, links: links, facts: facts, plan: p, files: files}, nil
 }
 
-// generatedFiles is the content of the files apply writes, by plan item
-// name: Alacritty's local.toml when the host file sets display.
-func generatedFiles(cfg *config.Config) map[string]string {
-	s, ok := display.Lookup(cfg.Display)
-	if !ok {
-		return nil
-	}
-	return map[string]string{"~/" + display.Target: display.Alacritty(s)}
+// generatedFiles is the content of the files apply may write, by plan item
+// name: Alacritty's local.toml for size (the plan has it only where
+// alacritty.toml is linked).
+func generatedFiles(size display.Size) map[string]string {
+	return map[string]string{"~/" + display.Target: display.Alacritty(size)}
 }
 
 // homeLinks lists the dotfiles of base and the host's roles, minus the ones

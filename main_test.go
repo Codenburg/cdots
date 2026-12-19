@@ -5,7 +5,28 @@ import (
 	"io"
 	"reflect"
 	"testing"
+
+	"github.com/Codenburg/cdots/internal/display"
 )
+
+// S6: the System box shows the host's display, or when unset the size apply
+// uses instead and why.
+func TestDisplayText(t *testing.T) {
+	laptop := []display.Monitor{{Name: "eDP-1", Inches: 11.6, Width: 1366}}
+	for _, tt := range []struct {
+		set      string
+		monitors []display.Monitor
+		want     string
+	}{
+		{"large", laptop, "large"},
+		{"", laptop, "not set · small (suggested)"},
+		{"", nil, "not set · medium (default)"},
+	} {
+		if got := displayText(tt.set, tt.monitors); got != tt.want {
+			t.Errorf("displayText(%q, %v) = %q, want %q", tt.set, tt.monitors, got, tt.want)
+		}
+	}
+}
 
 // S1: --skip takes a comma list, and repeating it adds to the list: no
 // skipped name is ever lost.

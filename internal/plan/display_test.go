@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
@@ -14,27 +15,38 @@ func displayCfg(name string) *config.Config {
 	return &config.Config{Distro: "cachyos", Host: "box", Packages: []string{"git"}, Display: name}
 }
 
-// S2: with display set, the plan ends with the Alacritty local.toml: ok when
-// its content matches, write otherwise (and in a preview).
+// S6: the Alacritty local.toml is planned only where alacritty.toml (which
+// imports it) is linked, with or without display: ok when its content
+// matches, write otherwise (and in a preview).
 func TestBuild_Display(t *testing.T) {
 	file := func(status string) plan.Item {
 		return plan.Item{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: status}
 	}
+	alacritty := []dotfiles.Link{{Rel: ".config/alacritty/alacritty.toml", Source: "/repo/home/desktop/.config/alacritty/alacritty.toml"}}
+	other := []dotfiles.Link{{Rel: ".bashrc", Source: "/repo/home/base/.bashrc"}}
 	git := plan.Item{Kind: "pacman", Name: "git", Status: plan.StatusOK}
+	alacrittyLink := plan.Item{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink}
+	bashrcLink := plan.Item{Kind: "link", Name: "~/.bashrc", Status: plan.StatusLink}
+	probed := func(displayOK bool) *plan.Facts {
+		return &plan.Facts{NativeManager: true, Native: set("git"), DisplayOK: displayOK}
+	}
 	tests := []struct {
 		name  string
 		cfg   *config.Config
+		links []dotfiles.Link
 		facts *plan.Facts
 		want  []plan.Item
 	}{
-		{"differs: write", displayCfg("small"), &plan.Facts{NativeManager: true, Native: set("git")}, []plan.Item{git, file(plan.StatusWrite)}},
-		{"same content: ok", displayCfg("small"), &plan.Facts{NativeManager: true, Native: set("git"), DisplayOK: true}, []plan.Item{git, file(plan.StatusOK)}},
-		{"preview: write", displayCfg("large"), nil, []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}, file(plan.StatusWrite)}},
-		{"no display: no item", displayCfg(""), &plan.Facts{NativeManager: true, Native: set("git"), DisplayOK: true}, []plan.Item{git}},
+		{"differs: write", displayCfg("small"), alacritty, probed(false), []plan.Item{git, alacrittyLink, file(plan.StatusWrite)}},
+		{"same content: ok", displayCfg("small"), alacritty, probed(true), []plan.Item{git, alacrittyLink, file(plan.StatusOK)}},
+		{"preview: write", displayCfg("large"), alacritty, nil, []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}, alacrittyLink, file(plan.StatusWrite)}},
+		{"unset display + alacritty link: file item", displayCfg(""), alacritty, probed(false), []plan.Item{git, alacrittyLink, file(plan.StatusWrite)}},
+		{"no alacritty link: no item even with display set", displayCfg("small"), other, probed(true), []plan.Item{git, bashrcLink}},
+		{"no links, no display: no item", displayCfg(""), nil, probed(true), []plan.Item{git}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p, err := plan.Build(tt.cfg, nil, tt.facts)
+			p, err := plan.Build(tt.cfg, tt.links, tt.facts)
 			if err != nil {
 				t.Fatalf("Build() unexpected error: %v", err)
 			}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime/debug"
 	"strings"
 
@@ -93,7 +92,7 @@ func runTUI() error {
 			if cfg, _, err := loadConfig(dir, ""); err == nil {
 				info.Current = cfg.Display
 			}
-			info.Suggested, info.Reason = display.Suggest(monitors())
+			info.Suggested, info.Reason = display.Suggest(display.Monitors("/sys"))
 			return info
 		},
 		SaveDisplay: func(name string) error {
@@ -125,7 +124,7 @@ func detect(dir string) tui.System {
 		return s
 	}
 	s.Roles = cfg.Roles
-	s.Display = cfg.Display
+	s.Display = displayText(cfg.Display, display.Monitors("/sys"))
 	if cfg.Profile != "" {
 		s.HostFile = rel(dir, cfg.Profile)
 	}
@@ -160,31 +159,14 @@ func detect(dir string) tui.System {
 	return s
 }
 
-// monitors reads the EDID of each connected screen under /sys/class/drm;
-// screens whose EDID cannot be read are left out.
-func monitors() []display.Monitor {
-	statuses, _ := filepath.Glob("/sys/class/drm/*/status")
-	var list []display.Monitor
-	for _, status := range statuses {
-		if b, err := os.ReadFile(status); err != nil || strings.TrimSpace(string(b)) != "connected" {
-			continue
-		}
-		dir := filepath.Dir(status)
-		edid, err := os.ReadFile(filepath.Join(dir, "edid"))
-		if err != nil {
-			continue
-		}
-		m, ok := display.ParseEDID(edid)
-		if !ok {
-			continue
-		}
-		m.Name = filepath.Base(dir) // card1-eDP-1 -> eDP-1
-		if card, connector, found := strings.Cut(m.Name, "-"); found && strings.HasPrefix(card, "card") {
-			m.Name = connector
-		}
-		list = append(list, m)
+// displayText is the System box's display row: the host value, or when unset
+// the size apply uses instead, e.g. "not set · small (suggested)".
+func displayText(set string, monitors []display.Monitor) string {
+	if set != "" {
+		return set
 	}
-	return list
+	size, why := display.Effective(set, monitors)
+	return "not set · " + size.Name + " (" + why + ")"
 }
 
 // version returns "dev (branch @ commit)" from the repo's git checkout, or

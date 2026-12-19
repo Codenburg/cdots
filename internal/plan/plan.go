@@ -43,7 +43,7 @@ type Facts struct {
 	Scripts       map[string]bool           // script names whose installed() succeeded
 	Links         map[string]dotfiles.State // dotfile targets by Link.Rel; absent means missing
 	Stale         []string                  // stale dotfile symlinks (dotfiles.Stale), planned as unlink
-	DisplayOK     bool                      // the display file already has the content for cfg.Display
+	DisplayOK     bool                      // the display file already has the content for the effective display size
 }
 
 // Plan is the ordered list of items for one distro and host.
@@ -67,8 +67,8 @@ var managers = map[string]string{
 // Build returns the plan for cfg and the dotfile links. A nil facts means
 // preview: every item is install and every link is link.
 // Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks,
-// scripts, stale links (unlink), links, and the display file when the host
-// sets display.
+// scripts, stale links (unlink), links, and the display file when the links
+// include the Alacritty config that imports it.
 func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error) {
 	manager, ok := managers[cfg.Distro]
 	if !ok {
@@ -110,10 +110,12 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 	for _, rel := range facts.Stale {
 		p.Items = append(p.Items, Item{Kind: "link", Name: dotfiles.Link{Rel: rel}.Name(), Status: StatusUnlink})
 	}
+	importer := false
 	for _, l := range links {
 		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
+		importer = importer || l.Rel == display.Importer
 	}
-	if cfg.Display != "" {
+	if importer {
 		status := StatusWrite
 		if facts.DisplayOK {
 			status = StatusOK

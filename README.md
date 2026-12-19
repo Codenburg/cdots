@@ -136,7 +136,7 @@ internal/tui/                  the TUI (Bubble Tea v2) and its embedded logo
 | `aur`      | CachyOS only           | AUR packages, installed with `paru`             |
 | `roles`    | host files only        | roles to apply, from `config/roles/`            |
 | `skip`     | host files only        | drop inherited items, or `~/...` dotfiles       |
-| `display`  | host files only        | `small`, `medium` or `large` (Alacritty size)   |
+| `display`  | host files only        | `small`, `medium` or `large` (Alacritty size; unset: suggested, else medium) |
 | `[<role>]` | distro files only      | table with the list keys above, for that role   |
 
 ```toml
@@ -235,11 +235,14 @@ deleted from the repo is not found this way; remove it by hand.
 
 `home/desktop/.config/alacritty/alacritty.toml` imports
 `~/.config/alacritty/local.toml` and sets no `font.size` (Alacritty lets the
-main file override what it imports). When the host file sets `display`,
-apply writes that `local.toml` (a real file, not a link) with the size's
-font and padding, and only when its content differs, so a second apply
-changes nothing. Without `display` there is no `local.toml` and Alacritty
-uses its default font size.
+main file override what it imports). Wherever that `alacritty.toml` is
+linked (hosts with the desktop role that don't skip it), apply writes that
+`local.toml` (a real file, not a link) with the size's font and padding,
+and only when its content differs, so a second apply changes nothing. The
+size is the host file's `display`; when unset, the one suggested from the
+monitor's EDID (as on the Display screen), else Medium; the TUI's System box
+then shows e.g. `not set · small (suggested)`. Hosts that don't link
+`alacritty.toml` get no `local.toml`, even with `display` set.
 
 ## What `cdots apply` does
 
@@ -269,8 +272,10 @@ uses its default font size.
     `sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y <missing packages>`.
   - If a batch install fails, each name is retried on its own without
     refreshing again (pacman retries use `-Su`).
-- With `display` set, `~/.config/alacritty/local.toml` is written in place
-  (temp file, then rename) when it is missing or differs.
+- Where `~/.config/alacritty/alacritty.toml` is linked,
+  `~/.config/alacritty/local.toml` is written in place (temp file, then
+  rename) for the display size (see [Display](#display)) when it is missing
+  or differs.
 - Re-running only does what is missing; when nothing is missing, no package
   manager runs and nothing is upgraded.
 

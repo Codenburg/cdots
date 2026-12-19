@@ -290,6 +290,7 @@ func TestBuild_LinksAfterScriptsInListOrder(t *testing.T) {
 		{Kind: "script", Name: "node", Status: plan.StatusOK},
 		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
 		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace},
+		{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: plan.StatusWrite}, // alacritty.toml is linked
 	}
 	if !reflect.DeepEqual(p.Items, want) {
 		t.Errorf("Build() items =\n%v\nwant\n%v", p.Items, want)
@@ -319,6 +320,7 @@ func TestBuild_InspectErrorAffectsOnlyItsTarget(t *testing.T) {
 		{Kind: "link", Name: "~/.bashrc/x", Status: plan.StatusReplace},
 		{Kind: "link", Name: "~/.config/alacritty/alacritty.toml", Status: plan.StatusLink},
 		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusOK},
+		{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: plan.StatusWrite}, // alacritty.toml is linked
 	}
 	if !reflect.DeepEqual(p.Items, want) {
 		t.Errorf("Build() items =\n%v\nwant\n%v", p.Items, want)
