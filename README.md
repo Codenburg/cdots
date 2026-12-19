@@ -61,7 +61,7 @@ symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed;
 this machine without probing anything.
 
 `--skip a,b` leaves the named items out of this run (names as the plan shows
-them, comma-separated; each must be an item that is not `ok`, otherwise apply
+them, comma-separated; repeating `--skip` adds more; each must be an item that is not `ok`, otherwise apply
 stops with an error); the summary ends with `, N skipped (a, b)`. To skip an
 item on every run, add it to the host file's `skip` key.
 

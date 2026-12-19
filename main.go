@@ -53,8 +53,8 @@ Usage:
         plan from this machine, probes nothing and shows every item as
         install (dotfiles as link).
         --skip leaves out the named items (comma-separated, as the plan
-        names them, e.g. vim,~/.bashrc) for this run; each must be an item
-        that is not ok. To skip one for good, add it to the host file's
+        names them, e.g. vim,~/.bashrc; repeating --skip adds more) for
+        this run; each must be an item that is not ok. To skip one for good, add it to the host file's
         skip key.
 
 --dir defaults to the executable's directory when it holds config/base.toml,
@@ -126,7 +126,8 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	dryRun := fs.Bool("dry-run", false, "print the plan")
 	distroFlag := fs.String("distro", "", "preview distro")
 	dirFlag := fs.String("dir", "", "repo dir")
-	skipFlag := fs.String("skip", "", "items to leave out")
+	var skipFlag listFlag
+	fs.Var(&skipFlag, "skip", "items to leave out")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, usage)
@@ -154,7 +155,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	cfg, home, links, facts := st.cfg, st.home, st.links, st.facts
-	p, err := plan.Skip(st.plan, splitList(*skipFlag))
+	p, err := plan.Skip(st.plan, skipFlag)
 	if err != nil {
 		return fmt.Errorf("apply: %w", err)
 	}
@@ -260,6 +261,16 @@ func homeLinks(cfg *config.Config) ([]dotfiles.Link, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(links, func(l dotfiles.Link) bool { return slices.Contains(cfg.SkipLinks, l.Name()) }), nil
+}
+
+// listFlag is a comma-separated flag; repeating it adds to the list.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	*l = append(*l, splitList(v)...)
+	return nil
 }
 
 // splitList splits a comma-separated flag value, trimming each name and
