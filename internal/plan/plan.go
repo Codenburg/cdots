@@ -27,10 +27,14 @@ const (
 // (pacman, dnf, apt), "aur", "remote", "flatpak", "script", "link"
 // (a dotfile; its Name is the ~/... target) or "file" (a file cdots
 // generates, e.g. Alacritty's local.toml; its Name is the ~/... target).
+//
+// From is set on a replace link whose target is a symlink into another cdots
+// checkout (dotfiles.State.Checkout): that checkout's dir.
 type Item struct {
 	Kind   string
 	Name   string
 	Status string
+	From   string
 }
 
 // Facts is what a probe observed on this machine.
@@ -112,7 +116,12 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 	}
 	importer := false
 	for _, l := range links {
-		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
+		st := facts.Links[l.Rel]
+		it := Item{Kind: "link", Name: l.Name(), Status: linkStatus(st, l.Source)}
+		if it.Status == StatusReplace {
+			it.From = st.Checkout
+		}
+		p.Items = append(p.Items, it)
 		importer = importer || l.Rel == display.Importer
 	}
 	if importer {

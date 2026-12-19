@@ -15,6 +15,7 @@ import (
 type fakeEnv struct {
 	roles      []string // roles Detect reports
 	noHostFile bool     // Detect reports no host file
+	checkout   string   // Detect's Checkout
 	detects    int
 	previews   [][]string
 	saves      [][]string
@@ -37,9 +38,9 @@ func (f *fakeEnv) env() Env {
 		Detect: func() System {
 			f.detects++
 			if f.noHostFile {
-				return System{Host: "box", Roles: f.roles}
+				return System{Host: "box", Roles: f.roles, Checkout: f.checkout}
 			}
-			return System{Host: "box", HostFile: "config/hosts/box.toml", Roles: f.roles}
+			return System{Host: "box", HostFile: "config/hosts/box.toml", Roles: f.roles, Checkout: f.checkout}
 		},
 		Preview: func(roles []string) (Preview, error) {
 			f.previews = append(f.previews, roles)

@@ -221,6 +221,7 @@ func TestBuild_Links(t *testing.T) {
 		name  string
 		state *dotfiles.State // nil: no facts (preview)
 		want  string
+		from  string // want Item.From
 	}{
 		{name: "missing target is link", state: &dotfiles.State{}, want: plan.StatusLink},
 		{name: "symlink to exactly the repo file is ok", state: &dotfiles.State{Exists: true, Dest: src, Same: true}, want: plan.StatusOK},
@@ -231,6 +232,7 @@ func TestBuild_Links(t *testing.T) {
 		{name: "broken symlink is replace", state: &dotfiles.State{Exists: true, Dest: "/gone"}, want: plan.StatusReplace},
 		{name: "target that could not be inspected is replace", state: &dotfiles.State{Err: errors.New("lstat: not a directory")}, want: plan.StatusReplace},
 		{name: "preview (no facts) is link", state: nil, want: plan.StatusLink},
+		{name: "symlink into another checkout is replace from it", state: &dotfiles.State{Exists: true, Dest: "/other/home/base/.config/fish/config.fish", Checkout: "/other"}, want: plan.StatusReplace, from: "/other"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -245,7 +247,7 @@ func TestBuild_Links(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Build() unexpected error: %v", err)
 			}
-			want := plan.Item{Kind: "link", Name: "~/.config/fish/config.fish", Status: tt.want}
+			want := plan.Item{Kind: "link", Name: "~/.config/fish/config.fish", Status: tt.want, From: tt.from}
 			if n := len(p.Items); n == 0 || p.Items[n-1] != want {
 				t.Errorf("Build() items = %v, want last item %v", p.Items, want)
 			}

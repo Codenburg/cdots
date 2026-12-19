@@ -3,6 +3,9 @@ package tui
 import (
 	_ "embed"
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -226,7 +229,7 @@ func (m Model) systemRows() [][2]string {
 	if !s.CheckOK {
 		check = "✗ " + s.Check
 	}
-	return [][2]string{
+	rows := [][2]string{
 		{"distro", distro},
 		{"managers", joinComma(s.Managers)},
 		{"kernel", s.Kernel},
@@ -235,6 +238,44 @@ func (m Model) systemRows() [][2]string {
 		{"display", disp},
 		{"check", check},
 	}
+	if s.Checkout != "" {
+		checkout := tilde(s.Checkout)
+		if len(s.LinkedFrom) > 0 {
+			checkout += " (your dotfiles are linked from another checkout: " + joinComma(tildeAll(s.LinkedFrom)) + ")"
+		}
+		rows = append(rows, [2]string{"checkout", checkout})
+	}
+	return rows
+}
+
+// tilde shows a path under $HOME as ~/...
+func tilde(path string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, ok := strings.CutPrefix(path, home+string(filepath.Separator)); ok {
+			return "~/" + rel
+		}
+	}
+	return path
+}
+
+func tildeAll(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = tilde(p)
+	}
+	return out
+}
+
+// otherCheckouts are the checkouts the plan's links are linked from, in
+// plan order without repeats.
+func otherCheckouts(p plan.Plan) []string {
+	var dirs []string
+	for _, it := range p.Items {
+		if it.From != "" && !slices.Contains(dirs, it.From) {
+			dirs = append(dirs, it.From)
+		}
+	}
+	return dirs
 }
 
 // systemBox draws the rows in a box no wider than width, wrapping values.
@@ -398,6 +439,16 @@ func (m *Model) refreshPlanView() {
 		add(wrapped("", []string{strings.TrimSpace(m.warn)}, width, dimStyle))
 		add("")
 	}
+	if others := otherCheckouts(*m.plan); len(others) > 0 {
+		here := "this checkout"
+		if m.sys.Checkout != "" {
+			here = tilde(m.sys.Checkout)
+		}
+		from := joinComma(tildeAll(others))
+		notice := fmt.Sprintf("Your dotfiles are linked from another cdots checkout, %s. Applying from %s relinks the ones marked relink to %s (the old links go to the backup dir). To keep %s, quit and run ./cdots there.", from, here, here, from)
+		add(wrapped("", []string{notice}, width, accentStyle))
+		add("")
+	}
 	row := 0 // index into skippable()
 	for _, g := range groupPlan(*m.plan) {
 		add(wrapped(titleStyle.Render(g.title)+" ", []string{m.groupCounts(g)}, width, dimStyle))
@@ -418,7 +469,11 @@ func (m *Model) refreshPlanView() {
 					lead = accentStyle.Render("› ")
 				}
 			}
-			line := wrapped(lead+box+accentStyle.Render(fmt.Sprintf("%-7s", it.Status))+" ", []string{it.Name}, width, style)
+			status, name := it.Status, []string{it.Name}
+			if it.From != "" {
+				status, name = "relink", []string{it.Name + " (linked from " + tilde(it.From) + ")"}
+			}
+			line := wrapped(lead+box+accentStyle.Render(fmt.Sprintf("%-7s", status))+" ", name, width, style)
 			if canSkip(it) {
 				if row == m.skipCursor {
 					m.cursorLine = [2]int{height, lipgloss.Height(line)}

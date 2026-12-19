@@ -215,3 +215,56 @@ func TestOpRun_Unlink(t *testing.T) {
 		t.Errorf("file changed to %q", data)
 	}
 }
+
+// Inspect names the other cdots checkout a target's symlink points into: a
+// symlink to <dir>/home/<layer>/<same path> where <dir> has config/base.toml
+// and is not the links' own checkout.
+func TestInspect_OtherCheckout(t *testing.T) {
+	const rel = ".config/fish/config.fish"
+	root := t.TempDir()
+	repo, other, plain, home := filepath.Join(root, "repo"), filepath.Join(root, "other"), filepath.Join(root, "plain"), filepath.Join(root, "home")
+	for _, f := range []string{
+		"repo/config/base.toml", "repo/home/base/" + rel, "repo/home/develop/" + rel,
+		"other/config/base.toml", "other/home/develop/" + rel,
+		"plain/home/base/" + rel, // no config/base.toml
+		"home/.config/fish/.keep",
+	} {
+		writeFile(t, filepath.Join(root, f), "x")
+	}
+	links := []dotfiles.Link{{Rel: rel, Source: filepath.Join(repo, "home/base", rel)}}
+	tests := []struct {
+		name string
+		dest string // symlink destination at ~/rel
+		want string
+	}{
+		{name: "absolute link into another checkout", dest: filepath.Join(other, "home/develop", rel), want: other},
+		{name: "relative link into another checkout", dest: "../../../other/home/develop/" + rel, want: other},
+		{name: "link into this checkout's other layer is not another checkout", dest: filepath.Join(repo, "home/develop", rel)},
+		{name: "link into a dir without config/base.toml", dest: filepath.Join(plain, "home/base", rel)},
+		{name: "link to a different path", dest: filepath.Join(other, "home/develop/.config/other.fish")},
+		{name: "link elsewhere", dest: "/etc/fish/config.fish"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := filepath.Join(home, rel)
+			_ = os.Remove(target)
+			if err := os.Symlink(tt.dest, target); err != nil {
+				t.Fatal(err)
+			}
+			st := dotfiles.Inspect(home, links)[rel]
+			if st.Checkout != tt.want || st.Dest != tt.dest {
+				t.Errorf("Inspect() = %+v, want Checkout %q", st, tt.want)
+			}
+		})
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

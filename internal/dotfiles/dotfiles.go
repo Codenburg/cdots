@@ -31,6 +31,9 @@ type State struct {
 	Dest   string // the symlink's destination; empty when the target is not a symlink
 	Same   bool   // the target resolves to the repo file itself
 	Err    error  // the target could not be inspected (e.g. a parent is a file); it plans as replace
+	// Checkout is another cdots checkout the symlink points into (see
+	// OtherCheckout); empty when it points anywhere else.
+	Checkout string
 }
 
 // Op links one file, moving whatever is at the target into Backup first.
@@ -107,6 +110,7 @@ func Inspect(home string, links []Link) map[string]State {
 				states[l.Rel] = State{Exists: true, Err: err}
 				continue
 			}
+			st.Checkout = OtherCheckout(target, st.Dest, l)
 		}
 		// A target reached through a linked parent dir can be the repo file
 		// itself; moving it would move the repo file.
@@ -118,6 +122,47 @@ func Inspect(home string, links []Link) map[string]State {
 		states[l.Rel] = st
 	}
 	return states
+}
+
+// OtherCheckout returns the cdots checkout dir a symlink at target with
+// destination dest points into, when it is not l's own checkout: dest
+// (relative to target's dir when not absolute) is
+// <dir>/home/<layer>/<l.Rel> with <layer> one path component and
+// <dir>/config/base.toml present. Otherwise it returns "".
+func OtherCheckout(target, dest string, l Link) string {
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(target), dest)
+	}
+	dir := checkoutOf(filepath.Clean(dest), l.Rel)
+	if dir == "" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(dir, "config", "base.toml")); err != nil {
+		return ""
+	}
+	di, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	if own := checkoutOf(l.Source, l.Rel); own != "" {
+		if oi, err := os.Stat(own); err == nil && os.SameFile(di, oi) {
+			return ""
+		}
+	}
+	return dir
+}
+
+// checkoutOf returns <dir> when path is <dir>/home/<layer>/<rel>, else "".
+func checkoutOf(path, rel string) string {
+	layerDir, ok := strings.CutSuffix(path, string(filepath.Separator)+filepath.FromSlash(rel))
+	if !ok {
+		return ""
+	}
+	homeDir := filepath.Dir(layerDir)
+	if filepath.Base(homeDir) != "home" || filepath.Base(layerDir) == "home" {
+		return ""
+	}
+	return filepath.Dir(homeDir)
 }
 
 // Stale returns the targets, as slash paths relative to home, of symlinks

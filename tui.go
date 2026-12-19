@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime/debug"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
@@ -105,7 +106,7 @@ func runTUI() error {
 // detect reads what the main screen shows. The quick check loads the config
 // and inspects the dotfiles only; packages are probed on Apply setup.
 func detect(dir string) tui.System {
-	s := tui.System{}
+	s := tui.System{Checkout: dir}
 	s.Distro, _ = system.DetectDistro()
 	s.Host, _ = system.Hostname()
 	s.Base = distroBases[s.Distro]
@@ -139,6 +140,12 @@ func detect(dir string) tui.System {
 		return s
 	}
 	states := dotfiles.Inspect(home, links)
+	for _, st := range states {
+		if st.Checkout != "" && !slices.Contains(s.LinkedFrom, st.Checkout) {
+			s.LinkedFrom = append(s.LinkedFrom, st.Checkout)
+		}
+	}
+	slices.Sort(s.LinkedFrom)
 	stale := dotfiles.Stale(dir, home, links)
 	p, err := plan.Build(cfg, links, &plan.Facts{Links: states, Stale: stale})
 	if err != nil {

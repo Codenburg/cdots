@@ -17,17 +17,19 @@ import (
 
 // System is what the main screen shows in its "Detected system" box.
 type System struct {
-	Distro   string   // cdots distro name: cachyos, fedora, mint
-	Base     string   // what the distro is based on ("" when nothing)
-	Managers []string // package managers found on this machine
-	Kernel   string
-	Host     string
-	HostFile string   // host file, relative to the repo ("" when none)
-	Roles    []string // roles the host file picks
-	Check    string   // result of a quick check (config and dotfiles)
-	CheckOK  bool
-	Err      error  // the config could not be loaded
-	Display  string // the host file's display size ("" when not set)
+	Distro     string   // cdots distro name: cachyos, fedora, mint
+	Base       string   // what the distro is based on ("" when nothing)
+	Managers   []string // package managers found on this machine
+	Kernel     string
+	Host       string
+	HostFile   string   // host file, relative to the repo ("" when none)
+	Roles      []string // roles the host file picks
+	Check      string   // result of a quick check (config and dotfiles)
+	CheckOK    bool
+	Err        error    // the config could not be loaded
+	Display    string   // the host file's display size ("" when not set)
+	Checkout   string   // the cdots checkout the TUI runs from ("" when unknown)
+	LinkedFrom []string // other cdots checkouts this host's dotfile links point into
 }
 
 // DisplayInfo is what the Display screen starts from.

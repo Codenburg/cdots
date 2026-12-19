@@ -112,7 +112,9 @@ layer over the same config, plan and apply code:
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and
   host file, roles, and a quick check: config loads, dotfiles linked, stale
-  links), the display size and the menu. Benchmarks is a placeholder
+  links), the display size, the checkout it runs from (with "your dotfiles
+  are linked from another checkout: <dir>" when this host's dotfile links
+  point into another cdots checkout) and the menu. Benchmarks is a placeholder
   ("soon").
 - **Profiles** (where the TUI starts when the host has no host file yet):
   tick the roles (`space`); the right side previews what the
@@ -127,6 +129,12 @@ layer over the same config, plan and apply code:
   suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
   so sudo, pacman and paru can prompt; press Enter afterwards to return, and
   the plan is rebuilt.
+  A dotfile linked from another cdots checkout shows as
+  `relink ~/<path> (linked from <dir>)` instead of `replace`, under a notice
+  naming that checkout: applying relinks it to the checkout the TUI runs
+  from (the old link goes to the backup dir); to keep the other checkout,
+  quit and run `./cdots` there. `cdots apply --dry-run` still lists it as
+  `replace`.
   Choose what to skip: each pending item has a checkbox (the Flathub remote,
   stale-link removals and the Display file have none). Move with the arrows, `space` unticks
   an item and the summary shows `N to do, M skipped, K ok`; `enter` then runs
