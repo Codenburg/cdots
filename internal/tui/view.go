@@ -47,10 +47,8 @@ func (m Model) View() tea.View {
 	avail := max(m.innerHeight()-lipgloss.Height(footer), 1)
 	var body string
 	switch m.screen {
-	case screenProfiles:
-		body = m.viewProfiles()
-	case screenApply:
-		body = m.viewApply(avail)
+	case screenProfiles, screenApply:
+		body = m.viewPlan(avail)
 	case screenDisplay:
 		body = m.viewDisplay()
 	default:
@@ -71,13 +69,15 @@ func (m Model) footer() string {
 	var bindings []key.Binding
 	switch m.screen {
 	case screenProfiles:
-		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle, keys.Save, keys.Back}
+		discardKey := key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "discard"))
+		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle, keys.Save, scrollKey, discardKey, keys.Quit}
 	case screenApply:
-		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply"))
+		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "start installation"))
 		bindings = []key.Binding{applyKey, moveKey, skipKey, keys.SaveSkips, keys.Refresh, scrollKey, keys.Back, keys.Quit}
 	case screenDisplay:
-		saveKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save and apply"))
-		bindings = []key.Binding{keys.Up, keys.Down, saveKey, keys.Back, keys.Quit}
+		setKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "set"))
+		cancelKey := key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel"))
+		bindings = []key.Binding{keys.Up, keys.Down, setKey, cancelKey, keys.Quit}
 	default:
 		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Display, keys.Quit}
 	}
@@ -331,11 +331,10 @@ func (m Model) menuView(width int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m Model) viewProfiles() string {
+// profilesHeader is the role list (the draft), what it adds up to and the
+// plan's summary with the Enter action.
+func (m Model) profilesHeader() string {
 	width := m.innerWidth()
-	head := titleStyle.Render("Profiles") + "\n" +
-		wrapped("", []string{"Pick the roles of this machine; base always applies."}, width, dimStyle) + "\n"
-
 	var list []string
 	for i, r := range m.env.Roles {
 		box := "[ ]"
@@ -354,40 +353,41 @@ func (m Model) viewProfiles() string {
 		}
 		list = append(list, line)
 	}
-	left := strings.Join(list, "\n")
-
-	// The preview goes beside the list when it has room, else under it.
-	if rest := width - lipgloss.Width(left) - 4; rest >= 30 {
-		return head + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", m.previewView(rest))
-	}
-	return head + "\n" + left + "\n\n" + m.previewView(width)
-}
-
-func (m Model) previewView(width int) string {
-	layers := append([]string{"base"}, m.chosen()...)
-	lines := []string{wrapped(titleStyle.Render("This machine gets")+" ", []string{strings.Join(layers, " + ")}, width, textStyle)}
-	if m.previewErr != nil {
-		lines = append(lines, "", wrapped("✗ ", []string{m.previewErr.Error()}, width, boldStyle))
-		return strings.Join(lines, "\n")
-	}
-	p := m.preview
-	for _, sec := range []struct {
-		name  string
-		items []string
-	}{
-		{"Packages", p.Packages}, {"AUR", p.AUR}, {"Flatpaks", p.Flatpaks}, {"Scripts", p.Scripts}, {"Dotfiles", p.Dotfiles},
-	} {
-		if len(sec.items) == 0 {
-			continue
+	head := titleStyle.Render("Profiles") + "\n" +
+		wrapped("", []string{"Pick the roles of this machine; base always applies. Unticked roles lose their dotfile links; their packages stay installed."}, width, dimStyle) + "\n\n" +
+		strings.Join(list, "\n") + "\n\n" +
+		wrapped(titleStyle.Render("This machine gets")+" ", []string{strings.Join(append([]string{"base"}, m.chosen()...), " + ")}, width, textStyle) + "\n"
+	switch {
+	case m.loadErr != nil:
+		return head + wrapped("✗ ", []string{m.loadErr.Error()}, width, boldStyle)
+	case m.installedErr != nil:
+		return head + wrapped("✗ ", []string{m.installedErr.Error()}, width, boldStyle)
+	case m.installed == nil:
+		return head + textStyle.Render("Probing this machine…")
+	case m.previewErr != nil:
+		return head + wrapped("✗ ", []string{m.previewErr.Error()}, width, boldStyle)
+	case m.plan != nil:
+		todo := pending(m.plan.Items)
+		summary, button := fmt.Sprintf("%d to do, %d ok", todo, len(m.plan.Items)-todo), "[ enter: Save and start installation ]"
+		if todo == 0 {
+			summary, button = "Nothing to install.", "[ enter: Save ]"
 		}
-		lines = append(lines, "", boldStyle.Render(sec.name)+" "+dimStyle.Render(fmt.Sprintf("(%d)", len(sec.items))),
-			wrapped("", sec.items, width, dimStyle))
+		return head + wrapped("", []string{summary + "   " + accentStyle.Render(button)}, width, textStyle)
 	}
-	return strings.Join(lines, "\n")
+	return strings.TrimRight(head, "\n")
 }
 
-func (m Model) viewApply(avail int) string {
-	header := m.applyHeader()
+// planHeader is what sits above the plan on Profiles and Review installation.
+func (m Model) planHeader() string {
+	if m.screen == screenProfiles {
+		return m.profilesHeader()
+	}
+	return m.applyHeader()
+}
+
+// viewPlan is the screen's header above its plan, which scrolls.
+func (m Model) viewPlan(avail int) string {
+	header := m.planHeader()
 	v := m.view
 	v.SetWidth(m.innerWidth())
 	v.SetHeight(max(avail-lipgloss.Height(header)-2, 1))
@@ -396,8 +396,8 @@ func (m Model) viewApply(avail int) string {
 
 func (m Model) applyHeader() string {
 	width := m.innerWidth()
-	head := titleStyle.Render("Apply setup") + "\n" +
-		wrapped("", []string{"Apply everything: install what is missing, link dotfiles, remove stale links. Untick items to skip them."}, width, dimStyle) + "\n\n"
+	head := titleStyle.Render("Review installation") + "\n" +
+		wrapped("", []string{"Everything cdots will do: install what is missing, link dotfiles, remove stale links. Untick items to skip them."}, width, dimStyle) + "\n\n"
 	switch {
 	case m.loading:
 		return head + textStyle.Render("Probing this machine…")
@@ -407,11 +407,11 @@ func (m Model) applyHeader() string {
 		todo, skipped, ok := m.applyCounts()
 		summary := fmt.Sprintf("%d to do, %d skipped, %d ok", todo, skipped, ok)
 		if todo == 0 && skipped == 0 {
-			summary = "Everything is in place; applying again changes nothing."
+			summary = "Everything is in place; installing again changes nothing."
 		}
-		button := "[ enter: Apply everything ]"
+		button := "[ enter: Start installation ]"
 		if skipped > 0 {
-			button = "[ enter: Apply without the skipped ]"
+			button = "[ enter: Start installation without the skipped ]"
 		}
 		return head + wrapped("", []string{summary + "   " + accentStyle.Render(button)}, width, textStyle)
 	}
@@ -423,7 +423,7 @@ func (m Model) applyHeader() string {
 func (m *Model) refreshPlanView() {
 	width := m.innerWidth()
 	m.view.SetWidth(width)
-	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.footer())-lipgloss.Height(m.applyHeader())-2, 1))
+	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.footer())-lipgloss.Height(m.planHeader())-2, 1))
 	m.cursorLine = [2]int{} // no skippable row: the top
 	if m.plan == nil {
 		m.view.SetContent("")
@@ -449,7 +449,8 @@ func (m *Model) refreshPlanView() {
 		add(wrapped("", []string{notice}, width, accentStyle))
 		add("")
 	}
-	row := 0 // index into skippable()
+	boxes := m.screen == screenApply // only Review installation skips items
+	row := 0                         // index into skippable()
 	for _, g := range groupPlan(*m.plan) {
 		add(wrapped(titleStyle.Render(g.title)+" ", []string{m.groupCounts(g)}, width, dimStyle))
 		var ok []string
@@ -458,9 +459,13 @@ func (m *Model) refreshPlanView() {
 				ok = append(ok, it.Name)
 				continue
 			}
-			// A skippable item gets a checkbox: [x] applies it, [ ] skips it.
-			lead, box, style := "  ", "    ", textStyle
-			if canSkip(it) {
+			// On Review installation a skippable item gets a checkbox: [x]
+			// installs it, [ ] skips it.
+			lead, box, style := "  ", "", textStyle
+			if boxes {
+				box = "    "
+			}
+			if boxes && canSkip(it) {
 				box = accentStyle.Render("[x]") + " "
 				if m.skips[it.Name] {
 					box, style = dimStyle.Render("[ ]")+" ", dimStyle
@@ -474,7 +479,7 @@ func (m *Model) refreshPlanView() {
 				status, name = "relink", []string{it.Name + " (linked from " + tilde(it.From) + ")"}
 			}
 			line := wrapped(lead+box+accentStyle.Render(fmt.Sprintf("%-7s", status))+" ", name, width, style)
-			if canSkip(it) {
+			if boxes && canSkip(it) {
 				if row == m.skipCursor {
 					m.cursorLine = [2]int{height, lipgloss.Height(line)}
 				}
@@ -513,7 +518,7 @@ func (m Model) viewDisplay() string {
 		detected = "Detected " + m.display.Reason + " → " + s.Title + " suggested"
 	}
 	head := titleStyle.Render("Display") + "\n" +
-		wrapped("", []string{"Alacritty's font size and padding for this screen; cdots apply writes ~/" + display.Target + "."}, width, dimStyle) + "\n\n" +
+		wrapped("", []string{"Alacritty's font size and padding for this screen; enter saves it and writes ~/" + display.Target + " right away."}, width, dimStyle) + "\n\n" +
 		wrapped("", []string{detected}, width, textStyle) + "\n"
 
 	var list []string

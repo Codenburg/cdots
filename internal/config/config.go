@@ -103,6 +103,57 @@ func LoadRoles(dir, distro, host string, roles []string) (*Config, error) {
 
 // load merges the config; roles, when not nil, replaces the host file's roles.
 func load(dir, distro, host string, roles []string) (*Config, error) {
+	in, err := readInputs(dir, distro, host, roles)
+	if err != nil {
+		return nil, err
+	}
+	return in.merge(roles)
+}
+
+// Inputs is what Load reads from disk for one distro and host, with the
+// role files of a set of candidate roles. Config merges it without I/O.
+type Inputs struct {
+	dir, distro, host string
+	base, dist        *layer
+	hostLayer         *layer // nil when the host has no host file
+	profile           string
+	roles             map[string]roleInput   // candidate roles with a valid name
+	dotfiles          map[[2]string]bool     // {layer, ~/ skip entry}: a regular file there
+	scripts           map[string]scriptInput // every script name of the layers read
+}
+
+type roleInput struct {
+	missing bool // no config/roles/<role>.toml
+	l       *layer
+	err     error
+}
+
+type scriptInput struct {
+	path string
+	err  error
+}
+
+// ReadInputs reads what Config needs for any set of roles: the base,
+// distro and host files, and the role files of roles.
+func ReadInputs(dir, distro, host string, roles []string) (*Inputs, error) {
+	if roles == nil {
+		roles = []string{}
+	}
+	return readInputs(dir, distro, host, roles)
+}
+
+// Config is LoadRoles from the inputs: roles (nil is none) replace the host
+// file's roles. A role ReadInputs was not given is an error.
+func (in *Inputs) Config(roles []string) (*Config, error) {
+	if roles == nil {
+		roles = []string{}
+	}
+	return in.merge(roles)
+}
+
+// readInputs reads the files load merges, failing in load's order on what
+// does not depend on the roles; roles nil reads the host file's roles.
+func readInputs(dir, distro, host string, roles []string) (*Inputs, error) {
 	conf := filepath.Join(dir, "config")
 	base, err := readLayer(filepath.Join(conf, "base.toml"), kindBase)
 	if err != nil {
@@ -126,42 +177,101 @@ func load(dir, distro, host string, roles []string) (*Config, error) {
 		}
 	}
 
-	cfg := &Config{Distro: distro, Host: host, Dir: dir, Roles: []string{}}
-	var hostLayer *layer
+	in := &Inputs{dir: dir, distro: distro, host: host, base: base, dist: dist,
+		roles: map[string]roleInput{}, dotfiles: map[[2]string]bool{}, scripts: map[string]scriptInput{}}
 	for _, name := range hostCandidates(host) {
 		path := filepath.Join(conf, "hosts", name+".toml")
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if hostLayer, err = readLayer(path, kindHost); err != nil {
+		if in.hostLayer, err = readLayer(path, kindHost); err != nil {
 			return nil, err
 		}
-		cfg.Profile = path
+		in.profile = path
+		break
+	}
+	if roles == nil {
+		roles = []string{}
+		if in.hostLayer != nil {
+			roles = in.hostLayer.Roles
+		}
+	}
+
+	read := []*layer{base, dist}
+	layers := []string{"base"}
+	for _, role := range dedupe(roles) {
+		if !validRole(role) {
+			continue // merge reports it
+		}
+		layers = append(layers, role)
+		if t := dist.tables[role]; t != nil {
+			read = append(read, t)
+		}
+		if !isFile(roleFile(dir, role)) {
+			in.roles[role] = roleInput{missing: true}
+			continue
+		}
+		l, err := readLayer(roleFile(dir, role), kindBase)
+		in.roles[role] = roleInput{l: l, err: err}
+		if l != nil {
+			read = append(read, l)
+		}
+	}
+	if in.hostLayer != nil {
+		read = append(read, in.hostLayer)
+		for _, skip := range in.hostLayer.Skip {
+			if strings.HasPrefix(skip, "~/") {
+				for _, layer := range layers {
+					in.dotfiles[[2]string{layer, skip}] = isDotfile(dir, layer, skip)
+				}
+			}
+		}
+	}
+	for _, l := range read {
+		for _, name := range l.Scripts {
+			if _, ok := in.scripts[name]; !ok {
+				path, err := resolveScript(dir, name, distro)
+				in.scripts[name] = scriptInput{path: path, err: err}
+			}
+		}
+	}
+	return in, nil
+}
+
+// merge merges, in order: base, each role, the distro file's top level, its
+// table for each role, and the host file, without I/O. roles, when not nil,
+// replaces the host file's roles.
+func (in *Inputs) merge(roles []string) (*Config, error) {
+	cfg := &Config{Distro: in.distro, Host: in.host, Dir: in.dir, Roles: []string{}}
+	hostLayer := in.hostLayer
+	if hostLayer != nil {
+		cfg.Profile = in.profile
 		cfg.Roles = dedupe(hostLayer.Roles)
 		cfg.Display = hostLayer.Display
-		break
 	}
 	if roles != nil {
 		cfg.Roles = dedupe(roles)
 	}
 
-	layers := []*layer{base}
+	layers := []*layer{in.base}
 	for _, role := range cfg.Roles {
 		if !validRole(role) {
 			return nil, fmt.Errorf("%s: invalid role name %q", cfg.Profile, role)
 		}
-		if !isFile(roleFile(dir, role)) {
-			return nil, fmt.Errorf("%s: role %q: missing required config file %s", cfg.Profile, role, roleFile(dir, role))
+		r, ok := in.roles[role]
+		switch {
+		case !ok:
+			return nil, fmt.Errorf("role %q: its config was not read", role)
+		case r.missing:
+			return nil, fmt.Errorf("%s: role %q: missing required config file %s", cfg.Profile, role, roleFile(in.dir, role))
+		case r.err != nil:
+			return nil, r.err
 		}
-		l, err := readLayer(roleFile(dir, role), kindBase)
-		if err != nil {
-			return nil, err
-		}
-		layers = append(layers, l)
+		layers = append(layers, r.l)
 	}
-	layers = append(layers, dist)
+	layers = append(layers, in.dist)
 	for _, role := range cfg.Roles {
-		if t := dist.tables[role]; t != nil {
+		if t := in.dist.tables[role]; t != nil {
 			layers = append(layers, t)
 		}
 	}
@@ -184,7 +294,10 @@ func load(dir, distro, host string, roles []string) (*Config, error) {
 	if hostLayer != nil {
 		for _, skip := range dedupe(hostLayer.Skip) {
 			if strings.HasPrefix(skip, "~/") {
-				if !isDotfile(dir, cfg.Roles, skip) {
+				found := slices.ContainsFunc(append([]string{"base"}, cfg.Roles...), func(layer string) bool {
+					return in.dotfiles[[2]string{layer, skip}]
+				})
+				if !found {
 					return nil, fmt.Errorf("%s: skip entry %q matches nothing", cfg.Profile, skip)
 				}
 				cfg.SkipLinks = append(cfg.SkipLinks, skip)
@@ -203,17 +316,20 @@ func load(dir, distro, host string, roles []string) (*Config, error) {
 		}
 	}
 
-	if distro != "cachyos" && len(cfg.AUR) > 0 {
-		return nil, fmt.Errorf("aur is only supported on cachyos, but %s has: %s", distro, strings.Join(cfg.AUR, ", "))
+	if in.distro != "cachyos" && len(cfg.AUR) > 0 {
+		return nil, fmt.Errorf("aur is only supported on cachyos, but %s has: %s", in.distro, strings.Join(cfg.AUR, ", "))
 	}
 
 	cfg.Scripts = []Script{}
 	for _, name := range scripts {
-		path, err := resolveScript(dir, name, distro)
-		if err != nil {
-			return nil, err
+		sc, ok := in.scripts[name]
+		if !ok {
+			return nil, fmt.Errorf("script %q: not read", name)
 		}
-		cfg.Scripts = append(cfg.Scripts, Script{Name: name, Path: path})
+		if sc.err != nil {
+			return nil, sc.err
+		}
+		cfg.Scripts = append(cfg.Scripts, Script{Name: name, Path: sc.path})
 	}
 	return cfg, nil
 }

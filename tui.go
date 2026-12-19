@@ -4,18 +4,22 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
 
+	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
+	"github.com/Codenburg/cdots/internal/probe"
 	"github.com/Codenburg/cdots/internal/system"
 	"github.com/Codenburg/cdots/internal/tui"
 )
@@ -56,23 +60,17 @@ func runTUI() error {
 		Version: version(dir),
 		Roles:   roles,
 		Detect:  func() tui.System { return detect(dir) },
-		Preview: func(roles []string) (tui.Preview, error) {
-			cfg, err := config.LoadRoles(dir, distro, host, roles)
+		ProbeInstalled: func() (*plan.Facts, string, error) {
+			var warn bytes.Buffer
+			installed, err := probeInstalled(dir, distro, host, roles, &warn)
+			return installed, warn.String(), err
+		},
+		LoadProfiles: func() (tui.Planner, error) {
+			s, err := loadProfiles(dir, distro, host, roles)
 			if err != nil {
-				return tui.Preview{}, err
+				return nil, err
 			}
-			links, err := homeLinks(cfg)
-			if err != nil {
-				return tui.Preview{}, err
-			}
-			p := tui.Preview{Packages: cfg.Packages, AUR: cfg.AUR, Flatpaks: cfg.Flatpaks}
-			for _, s := range cfg.Scripts {
-				p.Scripts = append(p.Scripts, s.Name)
-			}
-			for _, l := range links {
-				p.Dotfiles = append(p.Dotfiles, l.Name())
-			}
-			return p, nil
+			return s.plan, nil
 		},
 		Save: func(roles []string) error {
 			return config.WriteRoles(config.HostFile(dir, host), host, roles)
@@ -99,12 +97,135 @@ func runTUI() error {
 		SaveDisplay: func(name string) error {
 			return config.WriteDisplay(config.HostFile(dir, host), host, name)
 		},
-		ApplyArgv: []string{exe, "apply", "--dir", dir},
+		WriteDisplay: func() (bool, error) { return writeDisplay(dir) },
+		ApplyArgv:    []string{exe, "apply", "--dir", dir},
 	})
 }
 
+// probeInstalled probes what is installed for the items of every role
+// (warnings go to warn). Profiles keeps it until an installation.
+func probeInstalled(dir, distro, host string, roles []string, warn io.Writer) (*plan.Facts, error) {
+	in, err := config.ReadInputs(dir, distro, host, roles)
+	if err != nil {
+		return nil, err
+	}
+	all, err := in.Config(roles)
+	if err != nil {
+		return nil, err
+	}
+	return probe.Run(all, warn)
+}
+
+// profileSnapshot is what Profiles reads when it opens, so each toggle
+// plans the picked roles without I/O.
+type profileSnapshot struct {
+	config   func(roles []string) (*config.Config, error) // config.Inputs.Config
+	layers   dotfiles.Layers                              // base and every role
+	states   map[string]dotfiles.State                    // targets by Link.Source, from each layer's own Inspect
+	stale    []string                                     // dotfiles.Stale with no links: the stale ones when nothing is linked
+	monitors []display.Monitor
+	local    *string // the display file's content, nil when unreadable
+}
+
+// loadProfiles reads the config, every layer's dotfiles and their targets,
+// the stale candidates, the monitors and the display file.
+func loadProfiles(dir, distro, host string, roles []string) (*profileSnapshot, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	in, err := config.ReadInputs(dir, distro, host, roles)
+	if err != nil {
+		return nil, err
+	}
+	layers, err := dotfiles.ReadLayers(dir, append([]string{"base"}, roles...))
+	if err != nil {
+		return nil, err
+	}
+	s := &profileSnapshot{config: in.Config, layers: layers, states: map[string]dotfiles.State{},
+		stale: dotfiles.Stale(dir, home, nil), monitors: display.Monitors("/sys")}
+	for _, links := range layers {
+		states := dotfiles.Inspect(home, links)
+		for _, l := range links {
+			if st, ok := states[l.Rel]; ok {
+				s.states[l.Source] = st
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(home, display.Target)); err == nil {
+		local := string(data)
+		s.local = &local
+	}
+	return s, nil
+}
+
+// plan builds the plan for roles as prepare would, with installed (not
+// changed) for what the probe saw. The stale links are the stale candidates
+// minus the picked links: dotfiles.Stale(links) is dotfiles.Stale(nil)
+// without the targets of links.
+func (s *profileSnapshot) plan(roles []string, installed *plan.Facts) (plan.Plan, error) {
+	cfg, err := s.config(roles)
+	if err != nil {
+		return plan.Plan{}, err
+	}
+	links, err := s.layers.Links(append([]string{"base"}, cfg.Roles...))
+	if err != nil {
+		return plan.Plan{}, err
+	}
+	links = withoutSkipped(cfg, links)
+	facts := *installed
+	facts.Links = map[string]dotfiles.State{}
+	current := map[string]bool{}
+	for _, l := range links {
+		if st, ok := s.states[l.Source]; ok {
+			facts.Links[l.Rel] = st
+		}
+		current[l.Rel] = true
+	}
+	facts.Stale = slices.DeleteFunc(slices.Clone(s.stale), func(rel string) bool { return current[rel] })
+	size, _ := display.Effective(cfg.Display, s.monitors)
+	facts.DisplayOK = s.local != nil && *s.local == generatedFiles(size)["~/"+display.Target]
+	p, err := plan.Build(cfg, links, &facts)
+	if err != nil {
+		return plan.Plan{}, err
+	}
+	p.Profile = profileName(cfg) // same as cdots info
+	return p, nil
+}
+
+// writeDisplay writes Alacritty's local.toml for the host file's display
+// size, as apply would, when alacritty.toml is linked from this checkout;
+// active is false (nothing written) when it is not.
+func writeDisplay(dir string) (active bool, err error) {
+	cfg, _, err := loadConfig(dir, "")
+	if err != nil {
+		return false, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, err
+	}
+	links, err := homeLinks(cfg)
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(links, func(l dotfiles.Link) bool { return l.Rel == display.Importer })
+	if i < 0 {
+		return false, nil
+	}
+	// Linked as plan.Build's ok: a symlink to the repo file, or the file itself.
+	st := dotfiles.Inspect(home, links[i:i+1])[display.Importer]
+	if st.Err != nil || (st.Dest != links[i].Source && !st.Same) {
+		return false, nil
+	}
+	size, _ := display.Effective(cfg.Display, display.Monitors("/sys"))
+	f := apply.File{Home: home, Rel: display.Target, Content: generatedFiles(size)["~/"+display.Target]}
+	return true, f.Run(io.Discard)
+}
+
 // detect reads what the main screen shows. The quick check loads the config
-// and inspects the dotfiles only; packages are probed on Apply setup.
+// and inspects the dotfiles only; packages are probed on Review installation
+// and Profiles.
 func detect(dir string) tui.System {
 	s := tui.System{Checkout: dir}
 	s.Distro, _ = system.DetectDistro()

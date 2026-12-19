@@ -31,7 +31,7 @@ func TestSystemRowsCheckout(t *testing.T) {
 	}
 }
 
-// Apply setup marks dotfiles linked from another checkout as relink, names
+// Review installation marks dotfiles linked from another checkout as relink, names
 // that checkout, and explains it above the plan (compared without
 // whitespace: the notice wraps); ordinary replacements stay
 // as they were.

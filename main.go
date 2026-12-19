@@ -26,11 +26,13 @@ const usage = `cdots sets up this machine: installs software and links dotfiles.
 
 Usage:
   cdots
-        In a terminal, open the interactive TUI: detected system, Profiles
-        (pick the roles saved in the host file), Apply setup (the plan,
-        then cdots apply in the normal terminal) and Display (the terminal
-        font size and padding for this screen, saved in the host file).
-        A host with no host file yet starts on Profiles.
+        In a terminal, open the interactive TUI: detected system, Review
+        installation (the plan; Start installation runs cdots apply in the
+        normal terminal), Profiles (tick roles and see the plan; enter
+        saves them in the host file and starts the installation) and
+        Display (the terminal font size and padding for this screen; enter
+        saves it in the host file and writes Alacritty's local.toml right
+        away). A host with no host file yet starts on Profiles.
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.
@@ -261,7 +263,12 @@ func homeLinks(cfg *config.Config) ([]dotfiles.Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(links, func(l dotfiles.Link) bool { return slices.Contains(cfg.SkipLinks, l.Name()) }), nil
+	return withoutSkipped(cfg, links), nil
+}
+
+// withoutSkipped drops the links the host file skips.
+func withoutSkipped(cfg *config.Config, links []dotfiles.Link) []dotfiles.Link {
+	return slices.DeleteFunc(links, func(l dotfiles.Link) bool { return slices.Contains(cfg.SkipLinks, l.Name()) })
 }
 
 // listFlag is a comma-separated flag; repeating it adds to the list.

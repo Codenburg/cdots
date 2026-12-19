@@ -8,19 +8,14 @@ import (
 )
 
 // isDotfile reports whether name (~/<rel>) is a regular file under
-// home/base/ or home/<role>/ for one of roles.
-func isDotfile(dir string, roles []string, name string) bool {
+// home/<layer>/.
+func isDotfile(dir, layer, name string) bool {
 	rel := name[len("~/"):]
 	if rel == "" || !filepath.IsLocal(rel) || path.Clean(rel) != rel {
 		return false
 	}
-	for _, layer := range append([]string{"base"}, roles...) {
-		info, err := os.Lstat(filepath.Join(dir, "home", layer, filepath.FromSlash(rel)))
-		if err == nil && info.Mode().IsRegular() {
-			return true
-		}
-	}
-	return false
+	info, err := os.Lstat(filepath.Join(dir, "home", layer, filepath.FromSlash(rel)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 // WriteSkip adds names to the skip key of the host file at path, after the

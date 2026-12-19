@@ -66,6 +66,27 @@ func TestList_SameFileInTwoLayers(t *testing.T) {
 	}
 }
 
+// S3: Layers.Links is List from layers read once: same order, same error
+// for a file in two picked layers, and a layer not picked adds nothing.
+func TestLayers(t *testing.T) {
+	repo := t.TempDir()
+	for _, rel := range []string{"base/.bashrc", "base/.vimrc", "desktop/.bashrc", "develop/.gitconfig"} {
+		writeFile(t, filepath.Join(repo, "home", rel), "x")
+	}
+	ls, err := dotfiles.ReadLayers(repo, []string{"base", "desktop", "develop"})
+	if err != nil {
+		t.Fatalf("ReadLayers() unexpected error: %v", err)
+	}
+	want, _ := dotfiles.List(repo, []string{"base", "develop"})
+	if got, err := ls.Links([]string{"base", "develop"}); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Links(base, develop) = %v, %v; want %v", got, err, want)
+	}
+	_, wantErr := dotfiles.List(repo, []string{"base", "desktop"})
+	if got, err := ls.Links([]string{"base", "desktop"}); err == nil || err.Error() != wantErr.Error() || got != nil {
+		t.Errorf("Links(base, desktop) = %v, %v; want %v", got, err, wantErr)
+	}
+}
+
 func TestList_NoHomeDir(t *testing.T) {
 	got, err := dotfiles.List(t.TempDir(), []string{"base"})
 	if err != nil || len(got) != 0 {

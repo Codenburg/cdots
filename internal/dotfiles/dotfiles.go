@@ -56,8 +56,7 @@ func List(dir string, layers []string) ([]Link, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, fmt.Errorf("list dotfiles: repo dir %q is not absolute", dir)
 	}
-	var links []Link
-	from := map[string]string{} // Rel -> layer
+	var set linkSet
 	for _, layer := range layers {
 		root := filepath.Join(dir, "home", layer)
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -74,19 +73,61 @@ func List(dir string, layers []string) ([]Link, error) {
 			if err != nil {
 				return err
 			}
-			l := Link{Rel: filepath.ToSlash(rel), Source: path}
-			if other, ok := from[l.Rel]; ok {
-				return fmt.Errorf("%s is in both home/%s and home/%s", l.Name(), other, layer)
-			}
-			from[l.Rel] = layer
-			links = append(links, l)
-			return nil
+			return set.add(layer, Link{Rel: filepath.ToSlash(rel), Source: path})
 		})
 		if err != nil {
 			return nil, fmt.Errorf("list dotfiles: %w", err)
 		}
 	}
-	return links, nil
+	return set.links, nil
+}
+
+// linkSet collects links in order; the same file in two layers is an error.
+type linkSet struct {
+	links []Link
+	from  map[string]string // Rel -> layer
+}
+
+func (s *linkSet) add(layer string, l Link) error {
+	if other, ok := s.from[l.Rel]; ok {
+		return fmt.Errorf("%s is in both home/%s and home/%s", l.Name(), other, layer)
+	}
+	if s.from == nil {
+		s.from = map[string]string{}
+	}
+	s.from[l.Rel] = layer
+	s.links = append(s.links, l)
+	return nil
+}
+
+// Layers holds the files of each home/<layer>/ dir, read once.
+type Layers map[string][]Link
+
+// ReadLayers lists the files of each layer on its own (see List).
+func ReadLayers(dir string, layers []string) (Layers, error) {
+	ls := Layers{}
+	for _, layer := range layers {
+		links, err := List(dir, []string{layer})
+		if err != nil {
+			return nil, err
+		}
+		ls[layer] = links
+	}
+	return ls, nil
+}
+
+// Links is List for layers, from what was read and without I/O; a layer
+// that was not read has no files.
+func (ls Layers) Links(layers []string) ([]Link, error) {
+	var set linkSet
+	for _, layer := range layers {
+		for _, l := range ls[layer] {
+			if err := set.add(layer, l); err != nil {
+				return nil, fmt.Errorf("list dotfiles: %w", err)
+			}
+		}
+	}
+	return set.links, nil
 }
 
 // Inspect lstats every link's target under home, keyed by Rel. A target that

@@ -2,11 +2,15 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Codenburg/cdots/internal/plan"
 )
@@ -17,11 +21,16 @@ type fakeEnv struct {
 	noHostFile bool     // Detect reports no host file
 	checkout   string   // Detect's Checkout
 	detects    int
-	previews   [][]string
+	probes     int           // ProbeInstalled calls
+	probeErr   error         // ProbeInstalled fails
+	loads      int           // LoadProfiles calls
+	loadErr    error         // LoadProfiles fails
+	planned    [][]string    // role sets the planner was asked for
+	installed  []*plan.Facts // the probe result each plan was built from
 	saves      [][]string
 	plans      int
 	saveErr    error
-	previewErr error
+	previewErr error // the planner fails for every role set
 	plan       plan.Plan
 	planErr    error
 	skipSaves  [][]string
@@ -29,6 +38,9 @@ type fakeEnv struct {
 	display    DisplayInfo
 	dispSaves  []string
 	dispErr    error
+	writes     int   // WriteDisplay calls
+	inactive   bool  // WriteDisplay finds alacritty.toml not linked
+	writeErr   error // WriteDisplay fails
 }
 
 func (f *fakeEnv) env() Env {
@@ -42,9 +54,28 @@ func (f *fakeEnv) env() Env {
 			}
 			return System{Host: "box", HostFile: "config/hosts/box.toml", Roles: f.roles, Checkout: f.checkout}
 		},
-		Preview: func(roles []string) (Preview, error) {
-			f.previews = append(f.previews, roles)
-			return Preview{}, f.previewErr
+		ProbeInstalled: func() (*plan.Facts, string, error) {
+			f.probes++
+			if f.probeErr != nil {
+				return nil, "", f.probeErr
+			}
+			return &plan.Facts{}, "", nil
+		},
+		LoadProfiles: func() (Planner, error) {
+			f.loads++
+			if f.loadErr != nil {
+				return nil, f.loadErr
+			}
+			// The plan is f.plan plus one link per picked role.
+			return func(roles []string, installed *plan.Facts) (plan.Plan, error) {
+				f.planned = append(f.planned, roles)
+				f.installed = append(f.installed, installed)
+				p := plan.Plan{Items: slices.Clone(f.plan.Items)}
+				for _, r := range roles {
+					p.Items = append(p.Items, plan.Item{Kind: "link", Name: "~/." + r, Status: plan.StatusLink})
+				}
+				return p, f.previewErr
+			}, nil
 		},
 		Save: func(roles []string) error {
 			f.saves = append(f.saves, roles)
@@ -62,6 +93,10 @@ func (f *fakeEnv) env() Env {
 		SaveDisplay: func(name string) error {
 			f.dispSaves = append(f.dispSaves, name)
 			return f.dispErr
+		},
+		WriteDisplay: func() (bool, error) {
+			f.writes++
+			return !f.inactive, f.writeErr
 		},
 		ApplyArgv: []string{"true"},
 	}
@@ -100,6 +135,36 @@ func runPlanCmd(t *testing.T, cmd tea.Cmd) planMsg {
 	return msg
 }
 
+// openedProfiles opens Profiles and delivers its probe.
+func openedProfiles(t *testing.T, f *fakeEnv) Model {
+	t.Helper()
+	m, cmd := send(t, New(f.env()), keyP)
+	return deliver(t, m, cmd)
+}
+
+// deliver runs cmd, which must probe what is installed, and sends its message.
+func deliver(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	m, _ = send(t, m, probed(t, cmd))
+	return m
+}
+
+// probed runs cmd, which must probe what is installed, and returns its message.
+func probed(t *testing.T, cmd tea.Cmd) installedMsg {
+	t.Helper()
+	if cmd == nil {
+		t.Fatal("cmd is nil, want the probe")
+	}
+	msg, ok := cmd().(installedMsg)
+	if !ok {
+		t.Fatalf("cmd did not probe what is installed")
+	}
+	return msg
+}
+
+// isExec reports whether cmd suspends the TUI to run a command.
+func isExec(cmd tea.Cmd) bool { return cmd != nil && fmt.Sprintf("%T", cmd()) == "tea.execMsg" }
+
 // With a host file the TUI starts on the main screen; without one it starts
 // on Profiles with nothing ticked, and esc goes to the main screen with the
 // cursor on Profiles.
@@ -117,8 +182,12 @@ func TestStartScreen(t *testing.T) {
 	if got := m.chosen(); len(got) != 0 {
 		t.Fatalf("no host file: chosen = %v, want none", got)
 	}
-	if !reflect.DeepEqual(f.previews, [][]string{{}}) {
-		t.Fatalf("previews = %v, want one preview of no roles", f.previews)
+	if !m.probing || f.probes != 0 {
+		t.Fatalf("no host file: probing = %v probes = %d, want loading and the probe left to Init", m.probing, f.probes)
+	}
+	m = deliver(t, m, m.Init())
+	if f.probes != 1 || f.loads != 1 || !reflect.DeepEqual(f.planned, [][]string{{}}) || m.plan == nil {
+		t.Fatalf("Init: probes = %d planned = %v plan = %v, want one probe and the plan of no roles", f.probes, f.planned, m.plan)
 	}
 	m, _ = send(t, m, keyEsc)
 	if m.screen != screenMain || m.menu != menuProfiles {
@@ -134,6 +203,13 @@ func TestMainMenu(t *testing.T) {
 
 	if m.menu != menuApply {
 		t.Fatalf("start cursor = %d, want %d", m.menu, menuApply)
+	}
+	var titles []string
+	for _, it := range menu {
+		titles = append(titles, it.title)
+	}
+	if want := []string{"Review installation", "Profiles", "Display", "Benchmarks", "Quit"}; !reflect.DeepEqual(titles, want) {
+		t.Fatalf("menu = %v, want %v", titles, want)
 	}
 	m, _ = send(t, m, keyUp)
 	if m.menu != menuApply {
@@ -173,8 +249,8 @@ func TestMainMenu(t *testing.T) {
 	}
 
 	pm, cmd := send(t, m, keyEnter)
-	if pm.screen != screenProfiles || cmd != nil {
-		t.Fatalf("enter on Profiles: screen = %d cmd = %v, want profiles and nil", pm.screen, cmd != nil)
+	if pm.screen != screenProfiles || !pm.probing || cmd == nil {
+		t.Fatalf("enter on Profiles: screen = %d loading = %v cmd nil = %v, want profiles probing", pm.screen, pm.loading, cmd == nil)
 	}
 
 	m, _ = send(t, m, keyUp)
@@ -187,92 +263,140 @@ func TestMainMenu(t *testing.T) {
 	}
 }
 
-// S5: profiles start from the detected roles; space toggles and previews.
+// S3: Profiles probes once on open; space edits the draft and rebuilds the
+// plan from that probe without probing again or saving.
 func TestProfilesToggle(t *testing.T) {
 	f := &fakeEnv{roles: []string{"desktop", "develop"}}
-	m, _ := send(t, New(f.env()), keyP)
-	if m.screen != screenProfiles {
-		t.Fatalf("screen = %d, want profiles", m.screen)
+	m, cmd := send(t, New(f.env()), keyP)
+	if m.screen != screenProfiles || !m.probing || m.plan != nil {
+		t.Fatalf("p: screen = %d probing = %v plan = %v, want profiles probing", m.screen, m.probing, m.plan)
 	}
 	if got := m.chosen(); !reflect.DeepEqual(got, []string{"desktop", "develop"}) {
 		t.Fatalf("initial selection = %v", got)
 	}
-	if !reflect.DeepEqual(f.previews, [][]string{{"desktop", "develop"}}) {
-		t.Fatalf("previews on open = %v", f.previews)
+	m, _ = send(t, m, keyDown)
+	m, _ = send(t, m, keyDown)
+	m, _ = send(t, m, keySpace) // server on while probing: no plan yet
+	if f.planned != nil {
+		t.Fatalf("planned while probing: %v", f.planned)
+	}
+	m = deliver(t, m, cmd)
+	if m.probing || m.plan == nil || f.probes != 1 {
+		t.Fatalf("probed: loading = %v plan = %v probes = %d", m.loading, m.plan, f.probes)
 	}
 
-	m, _ = send(t, m, keyUp)
-	if m.cursor != 0 {
-		t.Fatalf("up at top: cursor = %d", m.cursor)
-	}
-	m, _ = send(t, m, keyDown)
-	m, _ = send(t, m, keyDown)
 	m, _ = send(t, m, keyDown)
 	if m.cursor != 2 {
 		t.Fatalf("down at bottom: cursor = %d, want 2", m.cursor)
 	}
-	m, _ = send(t, m, keySpace) // server on
 	m, _ = send(t, m, keyUp)
 	m, _ = send(t, m, keyUp)
+	m, _ = send(t, m, keyUp)
+	if m.cursor != 0 {
+		t.Fatalf("up at top: cursor = %d", m.cursor)
+	}
 	m, _ = send(t, m, keySpace) // desktop off
-	m, _ = send(t, m, keyDown)
-	m, _ = send(t, m, keySpace) // develop off
-	want := [][]string{
-		{"desktop", "develop"},
-		{"desktop", "develop", "server"},
-		{"develop", "server"},
-		{"server"},
+	want := [][]string{{"desktop", "develop", "server"}, {"develop", "server"}}
+	if !reflect.DeepEqual(f.planned, want) {
+		t.Fatalf("planned = %v, want %v", f.planned, want)
 	}
-	if !reflect.DeepEqual(f.previews, want) {
-		t.Fatalf("previews = %v, want %v", f.previews, want)
+	if f.probes != 1 || f.loads != 1 || f.saves != nil || f.plans != 0 {
+		t.Fatalf("toggling: probes = %d loads = %d saves = %v plans = %d, want 1, 1, none, 0", f.probes, f.loads, f.saves, f.plans)
 	}
-	if f.saves != nil {
-		t.Fatalf("Save called while toggling: %v", f.saves)
-	}
-
-	// Toggling desktop off from the detected selection previews only develop.
-	g := &fakeEnv{roles: []string{"desktop", "develop"}}
-	m, _ = send(t, New(g.env()), keyP)
-	send(t, m, keySpace)
-	if last := g.previews[len(g.previews)-1]; !reflect.DeepEqual(last, []string{"develop"}) {
-		t.Fatalf("desktop off preview = %v, want [develop]", last)
+	if got := ansi.Strip(m.view.GetContent()); strings.Contains(got, "~/.desktop") || !strings.Contains(got, "~/.server") {
+		t.Fatalf("plan does not follow the draft:\n%s", got)
 	}
 }
 
-// S5, S6: saving writes the roles, re-detects and goes to Apply setup.
-func TestProfilesSave(t *testing.T) {
+// S3: the inline plan shows all pending work, link removals and unrelated
+// items included, without checkboxes; it scrolls when it does not fit.
+func TestProfilesPlan(t *testing.T) {
 	f := &fakeEnv{roles: []string{"desktop"}}
-	m, _ := send(t, New(f.env()), keyP)
+	f.plan.Items = []plan.Item{
+		{Kind: "pacman", Name: "git", Status: plan.StatusInstall},
+		{Kind: "pacman", Name: "vim", Status: plan.StatusOK},
+		{Kind: "link", Name: "~/.old", Status: plan.StatusUnlink},
+		{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: plan.StatusWrite},
+	}
+	for i := range 30 {
+		f.plan.Items = append(f.plan.Items, plan.Item{Kind: "script", Name: fmt.Sprintf("s%02d", i), Status: plan.StatusInstall})
+	}
+	m := openedProfiles(t, f)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	content := ansi.Strip(m.view.GetContent())
+	for _, want := range []string{"install git", "unlink  ~/.old", "write   ~/.config/alacritty/local.toml", "link    ~/.desktop", "ok: vim"} {
+		if !strings.Contains(content, want) {
+			t.Errorf("plan missing %q:\n%s", want, content)
+		}
+	}
+	if strings.Contains(content, "[x]") {
+		t.Errorf("plan has checkboxes:\n%s", content)
+	}
+	if head := ansi.Strip(m.planHeader()); !strings.Contains(head, "34 to do, 1 ok") || !strings.Contains(head, "[ enter: Save and start installation ]") {
+		t.Errorf("header:\n%s", head)
+	}
+	if m.view.TotalLineCount() <= m.view.Height() {
+		t.Fatalf("plan of %d lines fits in %d, want it to scroll", m.view.TotalLineCount(), m.view.Height())
+	}
+	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if m.view.YOffset() == 0 {
+		t.Fatal("pgdown did not scroll the plan")
+	}
+	if lipgloss.Height(ansi.Strip(m.View().Content)) > 24 {
+		t.Fatal("view taller than the terminal")
+	}
+}
+
+// S3: enter does nothing until the plan is ready, then saves the roles and
+// starts the installation once.
+func TestProfilesSave(t *testing.T) {
+	f := &fakeEnv{roles: []string{"desktop"}, plan: plan.Plan{Items: []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}}}}
+	m, cmd := send(t, New(f.env()), keyP)
+	if _, c := send(t, m, keyEnter); c != nil || f.saves != nil {
+		t.Fatalf("enter while probing: cmd nil = %v saves = %v", c == nil, f.saves)
+	}
+	m = deliver(t, m, cmd)
 	m, _ = send(t, m, keyDown)
 	m, _ = send(t, m, keySpace) // develop on
-	m, cmd := send(t, m, keyEnter)
+	m, cmd = send(t, m, keyEnter)
 
 	if !reflect.DeepEqual(f.saves, [][]string{{"desktop", "develop"}}) {
 		t.Fatalf("saves = %v", f.saves)
 	}
-	if f.detects != 2 {
-		t.Fatalf("Detect calls = %d, want 2", f.detects)
+	if !isExec(cmd) {
+		t.Fatal("enter did not start the installation")
 	}
-	if m.screen != screenApply || !m.loading {
-		t.Fatalf("screen = %d loading = %v, want apply and loading", m.screen, m.loading)
+	if f.detects != 2 || f.plans != 0 || f.probes != 1 {
+		t.Fatalf("detects = %d plans = %d probes = %d, want 2, 0, 1", f.detects, f.plans, f.probes)
 	}
-	runPlanCmd(t, cmd)
-	if f.plans != 1 {
-		t.Fatalf("Plan calls = %d, want 1", f.plans)
+}
+
+// S3: with nothing to install, enter saves and returns to the menu.
+func TestProfilesSaveNothingToInstall(t *testing.T) {
+	f := &fakeEnv{roles: []string{"desktop"}}
+	f.plan.Items = []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusOK}}
+	f.roles = nil
+	m := openedProfiles(t, f)
+	if head := ansi.Strip(m.planHeader()); !strings.Contains(head, "Nothing to install.") || !strings.Contains(head, "[ enter: Save ]") {
+		t.Fatalf("header:\n%s", head)
 	}
-	if !strings.Contains(m.status, "desktop, develop") {
-		t.Fatalf("status = %q, want the saved roles", m.status)
+	m, cmd := send(t, m, keyEnter)
+	if cmd != nil || m.screen != screenMain || m.status != "Roles saved: none (base only). Nothing to install." {
+		t.Fatalf("cmd nil = %v screen = %d status = %q", cmd == nil, m.screen, m.status)
+	}
+	if !reflect.DeepEqual(f.saves, [][]string{{}}) {
+		t.Fatalf("saves = %v", f.saves)
 	}
 }
 
 func TestProfilesSaveError(t *testing.T) {
 	f := &fakeEnv{roles: []string{"desktop"}, saveErr: errors.New("read-only")}
-	m, _ := send(t, New(f.env()), keyP)
+	m := openedProfiles(t, f)
 	m, cmd := send(t, m, keyEnter)
 	if m.screen != screenProfiles || cmd != nil {
 		t.Fatalf("screen = %d cmd nil = %v, want profiles and nil", m.screen, cmd == nil)
 	}
-	if !strings.HasPrefix(m.status, "save failed:") {
+	if m.status != "save failed: read-only" {
 		t.Fatalf("status = %q", m.status)
 	}
 	if len(f.saves) != 1 || f.detects != 1 {
@@ -280,9 +404,11 @@ func TestProfilesSaveError(t *testing.T) {
 	}
 }
 
+// A role set the config rejects blocks saving; a failed probe shows and
+// enter does nothing.
 func TestProfilesPreviewErrorBlocksSave(t *testing.T) {
 	f := &fakeEnv{roles: []string{"desktop"}, previewErr: errors.New("bad config")}
-	m, _ := send(t, New(f.env()), keyP)
+	m := openedProfiles(t, f)
 	m, cmd := send(t, m, keyEnter)
 	if f.saves != nil {
 		t.Fatalf("Save called despite preview error: %v", f.saves)
@@ -290,15 +416,81 @@ func TestProfilesPreviewErrorBlocksSave(t *testing.T) {
 	if m.screen != screenProfiles || cmd != nil {
 		t.Fatalf("screen = %d cmd nil = %v", m.screen, cmd == nil)
 	}
-	if !strings.HasPrefix(m.status, "not saved:") {
+	if m.status != "not saved: bad config" {
 		t.Fatalf("status = %q", m.status)
+	}
+
+	g := &fakeEnv{probeErr: errors.New("pacman -T: exit status 2")}
+	m = openedProfiles(t, g)
+	if !strings.Contains(ansi.Strip(m.planHeader()), "✗ pacman -T: exit status 2") {
+		t.Fatalf("header:\n%s", ansi.Strip(m.planHeader()))
+	}
+	if _, c := send(t, m, keyEnter); c != nil || g.saves != nil {
+		t.Fatalf("enter after a failed probe: cmd nil = %v saves = %v", c == nil, g.saves)
+	}
+	// Reopening retries a failed probe.
+	m, _ = send(t, m, keyEsc)
+	g.probeErr = nil
+	m, cmd = send(t, m, keyP)
+	if m = deliver(t, m, cmd); m.plan == nil || g.probes != 2 {
+		t.Fatalf("retry: plan = %v probes = %d, want a plan from a second probe", m.plan, g.probes)
+	}
+
+	h := &fakeEnv{loadErr: errors.New("config/base.toml: bad")}
+	m = openedProfiles(t, h)
+	if !strings.Contains(ansi.Strip(m.planHeader()), "✗ config/base.toml: bad") || m.plan != nil {
+		t.Fatalf("load error: plan = %v header:\n%s", m.plan, ansi.Strip(m.planHeader()))
 	}
 }
 
-// S5: esc leaves profiles without saving.
+// S3: the probe of what is installed is kept when Profiles closes, even when
+// it answers after esc, and reused on reopen (the config, dotfiles and display
+// file are read again, so a Display change shows) until an installation
+// drops it; an answer from before the installation is ignored.
+func TestProfilesSnapshot(t *testing.T) {
+	f := &fakeEnv{roles: []string{"desktop"}}
+	m, first := send(t, New(f.env()), keyP)
+	m, _ = send(t, m, keyEsc)
+	m, again := send(t, m, keyP) // reopened while the probe runs
+	if again != nil || m.plan != nil {
+		t.Fatalf("reopen while probing: cmd nil = %v plan = %v, want no second probe and no plan yet", again == nil, m.plan)
+	}
+	m, _ = send(t, m, keyEsc)
+	m = deliver(t, m, first) // late: Profiles is closed
+	if m.screen != screenMain || f.probes != 1 {
+		t.Fatalf("late answer: screen = %d probes = %d", m.screen, f.probes)
+	}
+
+	m, _ = send(t, m, keyD)
+	m, _ = send(t, m, keyEnter) // Display set
+	m, cmd := send(t, m, keyP)
+	if cmd != nil || m.plan == nil || f.probes != 1 || f.loads != 3 || f.writes != 1 {
+		t.Fatalf("reopen: cmd nil = %v plan = %v probes = %d loads = %d writes = %d, want the kept probe and a fresh load",
+			cmd == nil, m.plan, f.probes, f.loads, f.writes)
+	}
+	if last := f.installed[len(f.installed)-1]; last == nil || last != f.installed[0] {
+		t.Fatal("plans do not come from the one probe")
+	}
+
+	m, _ = send(t, m, keyEsc)
+	m, _ = send(t, m, applyDoneMsg{})
+	m, cmd = send(t, m, keyP)
+	if cmd == nil || m.plan != nil {
+		t.Fatalf("after an installation: cmd nil = %v plan = %v, want a new probe", cmd == nil, m.plan)
+	}
+	m, _ = send(t, m, probed(t, first)) // from before the installation
+	if m.plan != nil {
+		t.Fatal("a probe from before the installation was used")
+	}
+	if m = deliver(t, m, cmd); m.plan == nil || f.probes != 3 {
+		t.Fatalf("new probe: plan = %v probes = %d", m.plan, f.probes)
+	}
+}
+
+// S3: esc discards the draft.
 func TestProfilesEsc(t *testing.T) {
 	f := &fakeEnv{roles: []string{"desktop"}}
-	m, _ := send(t, New(f.env()), keyP)
+	m := openedProfiles(t, f)
 	m, _ = send(t, m, keySpace)
 	m, cmd := send(t, m, keyEsc)
 	if m.screen != screenMain || cmd != nil {
@@ -307,12 +499,16 @@ func TestProfilesEsc(t *testing.T) {
 	if f.saves != nil {
 		t.Fatalf("Save called on esc: %v", f.saves)
 	}
+	m, _ = send(t, m, keyP)
+	if got := m.chosen(); !reflect.DeepEqual(got, []string{"desktop"}) {
+		t.Fatalf("reopened selection = %v, want the saved [desktop]", got)
+	}
 }
 
-// S6: the Apply setup screen loads the plan, confirms, re-plans and goes back.
+// S6: the Review installation screen loads the plan, confirms, re-plans and goes back.
 func TestApplyScreen(t *testing.T) {
 	f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}}}}
-	m, cmd := send(t, New(f.env()), keyEnter) // Apply setup
+	m, cmd := send(t, New(f.env()), keyEnter) // Review installation
 	if m.screen != screenApply || !m.loading {
 		t.Fatalf("screen = %d loading = %v", m.screen, m.loading)
 	}
@@ -325,8 +521,11 @@ func TestApplyScreen(t *testing.T) {
 	if loaded.loading || loaded.plan == nil || len(loaded.plan.Items) != 1 {
 		t.Fatalf("after planMsg: loading = %v plan = %v", loaded.loading, loaded.plan)
 	}
-	if _, c := send(t, loaded, keyEnter); c == nil {
-		t.Fatal("enter with a plan returned nil, want the apply exec")
+	if _, c := send(t, loaded, keyEnter); !isExec(c) {
+		t.Fatal("enter with a plan did not start the installation")
+	}
+	if head := ansi.Strip(loaded.applyHeader()); !strings.Contains(head, "Review installation") || !strings.Contains(head, "[ enter: Start installation ]") {
+		t.Fatalf("header:\n%s", head)
 	}
 
 	failed, _ := send(t, m, planMsg{gen: m.gen, err: errors.New("probe failed")})
@@ -353,8 +552,8 @@ func TestApplyDone(t *testing.T) {
 		err    error
 		status string
 	}{
-		{errors.New("exit status 1"), "apply failed: exit status 1"},
-		{nil, "apply finished"},
+		{errors.New("exit status 1"), "Installation failed: exit status 1"},
+		{nil, "Installation finished."},
 	} {
 		f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{{Kind: "link", Name: "~/.zshrc", Status: plan.StatusOK}}}}
 		m, cmd := send(t, New(f.env()), keyEnter)
@@ -366,12 +565,8 @@ func TestApplyDone(t *testing.T) {
 		if m.status != tc.status {
 			t.Fatalf("status = %q, want %q", m.status, tc.status)
 		}
-		if m.screen != screenApply || !m.loading || m.plan != nil {
-			t.Fatalf("screen = %d loading = %v plan = %v", m.screen, m.loading, m.plan)
-		}
-		runPlanCmd(t, cmd)
-		if f.plans != 2 {
-			t.Fatalf("Plan calls = %d, want 2", f.plans)
+		if m.screen != screenMain || cmd != nil || f.plans != 1 {
+			t.Fatalf("screen = %d cmd nil = %v plans = %d, want the main menu, no re-plan", m.screen, cmd == nil, f.plans)
 		}
 	}
 }
@@ -414,10 +609,10 @@ func TestGroupPlan(t *testing.T) {
 // S6: a plan that answers an earlier request is ignored; only the latest one shows.
 func TestApplyIgnoresStalePlan(t *testing.T) {
 	f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusInstall}}}}
-	m, first := send(t, New(f.env()), keyEnter) // Apply setup: first request
+	m, first := send(t, New(f.env()), keyEnter) // Review installation: first request
 	oldMsg := runPlanCmd(t, first)
 	m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	m, second := send(t, m, keyEnter) // Apply setup again: second request
+	m, second := send(t, m, keyEnter) // Review installation again: second request
 
 	stale, _ := send(t, m, oldMsg)
 	if !stale.loading || stale.plan != nil {

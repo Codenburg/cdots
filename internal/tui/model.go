@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -39,27 +40,25 @@ type DisplayInfo struct {
 	Reason    string // which monitor the suggestion comes from, e.g. "eDP-1: 11.6″, 1366 px wide"
 }
 
-// Preview is what the machine gets for a set of roles.
-type Preview struct {
-	Packages []string
-	AUR      []string
-	Flatpaks []string
-	Scripts  []string
-	Dotfiles []string // ~/... targets
-}
+// Planner returns the plan for a set of roles (in the repo's role order)
+// from what was read when Profiles opened and what installed says is
+// installed, without I/O.
+type Planner func(roles []string, installed *plan.Facts) (plan.Plan, error)
 
 // Env is everything the TUI needs from the rest of cdots.
 type Env struct {
-	Version     string                                       // e.g. "dev (main @ 0d6b3f5)"
-	Roles       []string                                     // roles the repo defines
-	Detect      func() System                                // reads the machine and the host config
-	Preview     func(roles []string) (Preview, error)        // base plus roles, no probing
-	Save        func(roles []string) error                   // writes roles to the host file
-	Plan        func() (p plan.Plan, warn string, err error) // probes and builds the plan
-	SaveSkips   func(names []string) error                   // adds names to the host file's skip key
-	ApplyArgv   []string                                     // the `cdots apply` command to run
-	Display     func() DisplayInfo                           // reads the current and suggested display size
-	SaveDisplay func(name string) error                      // writes display to the host file
+	Version        string                                                 // e.g. "dev (main @ 0d6b3f5)"
+	Roles          []string                                               // roles the repo defines
+	Detect         func() System                                          // reads the machine and the host config
+	ProbeInstalled func() (installed *plan.Facts, warn string, err error) // probes what is installed, for the items of every role
+	LoadProfiles   func() (Planner, error)                                // reads the config, dotfiles and display file; no probe
+	Save           func(roles []string) error                             // writes roles to the host file
+	Plan           func() (p plan.Plan, warn string, err error)           // probes and builds the plan
+	SaveSkips      func(names []string) error                             // adds names to the host file's skip key
+	ApplyArgv      []string                                               // the `cdots apply` command to run
+	Display        func() DisplayInfo                                     // reads the current and suggested display size
+	SaveDisplay    func(name string) error                                // writes display to the host file
+	WriteDisplay   func() (active bool, err error)                        // writes Alacritty's local.toml where alacritty.toml is linked
 }
 
 type screen int
@@ -78,7 +77,7 @@ type menuItem struct {
 }
 
 var menu = []menuItem{
-	{title: "Apply setup", desc: "install what is missing and link dotfiles"},
+	{title: "Review installation", desc: "see what is missing, then start installation"},
 	{title: "Profiles", desc: "pick the roles of this machine"},
 	{title: "Display", desc: "terminal font and padding for this screen"},
 	{title: "Benchmarks", desc: "measure this machine", disabled: true},
@@ -101,6 +100,12 @@ type (
 		warn string
 		err  error
 	}
+	installedMsg struct {
+		epoch     int // installations before the probe; a later one makes it stale
+		installed *plan.Facts
+		warn      string
+		err       error
+	}
 	applyDoneMsg struct{ err error }
 )
 
@@ -111,11 +116,11 @@ var keys = struct {
 	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
 	Enter:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
 	Toggle:   key.NewBinding(key.WithKeys("space", "x"), key.WithHelp("space", "toggle")),
-	Save:     key.NewBinding(key.WithKeys("enter", "s"), key.WithHelp("enter", "save and apply")),
+	Save:     key.NewBinding(key.WithKeys("enter", "s"), key.WithHelp("enter", "save and install")),
 	Back:     key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
 	Quit:     key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
 	Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
-	Apply:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "apply")),
+	Apply:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "review")),
 	Profiles: key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "profiles")),
 	Display:  key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "display")),
 
@@ -133,9 +138,18 @@ type Model struct {
 	menu int // main menu cursor
 
 	cursor     int             // profiles cursor
-	selected   map[string]bool // profiles selection
-	preview    Preview
-	previewErr error
+	selected   map[string]bool // profiles selection (the draft)
+	planner    Planner         // profiles: plans from what was read on open
+	loadErr    error           // profiles: reading on open failed
+	previewErr error           // profiles: the draft's roles do not load
+
+	// What is installed, probed once for Profiles and kept until an
+	// installation (epoch counts them) makes it stale.
+	installed     *plan.Facts
+	installedWarn string
+	installedErr  error
+	probing       bool
+	epoch         int
 
 	loading bool // apply: the plan is being built
 	gen     int  // counts plan requests; an older planMsg is ignored
@@ -153,18 +167,24 @@ type Model struct {
 }
 
 // New returns the main screen with the detected system, or Profiles when
-// the host has no host file yet, so its roles are picked first.
+// the host has no host file yet, so its roles are picked first (Init then
+// starts its probe).
 func New(env Env) Model {
 	m := Model{env: env, sys: env.Detect(), view: viewport.New(), width: 100, height: 40}
 	if m.sys.HostFile == "" {
 		m.menu = menuProfiles
-		m = m.openProfiles()
+		m, _ = m.openProfiles()
 	}
 	return m
 }
 
 // Init implements tea.Model.
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd {
+	if m.probing {
+		return m.probeInstalled()
+	}
+	return nil
+}
 
 // Update implements tea.Model.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -193,14 +213,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.view.GotoTop()
 		m.showCursor()
 		return m, nil
-	case applyDoneMsg:
-		m.sys = m.env.Detect()
-		if msg.err != nil {
-			m.status = "apply failed: " + msg.err.Error()
-		} else {
-			m.status = "apply finished"
+	case installedMsg:
+		if msg.epoch != m.epoch {
+			return m, nil // probed before an installation
 		}
-		return m.openApply()
+		m.probing = false
+		m.installed, m.installedWarn, m.installedErr = msg.installed, msg.warn, msg.err
+		if m.screen == screenProfiles {
+			m.replan()
+			m.view.GotoTop()
+		}
+		return m, nil
+	case applyDoneMsg:
+		m.epoch++
+		m.installed, m.installedWarn, m.installedErr, m.probing = nil, "", nil, false
+		m.sys = m.env.Detect()
+		m.screen = screenMain
+		if msg.err != nil {
+			m.status = "Installation failed: " + msg.err.Error()
+		} else {
+			m.status = "Installation finished."
+		}
+		return m, nil
 	case tea.KeyPressMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
@@ -231,7 +265,7 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.status = ""
 		return m.openApply()
 	case key.Matches(msg, keys.Profiles):
-		return m.openProfiles(), nil
+		return m.openProfiles()
 	case key.Matches(msg, keys.Display):
 		return m.openDisplay(), nil
 	case key.Matches(msg, keys.Enter):
@@ -240,7 +274,7 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.status = ""
 			return m.openApply()
 		case menuProfiles:
-			return m.openProfiles(), nil
+			return m.openProfiles()
 		case menuDisplay:
 			return m.openDisplay(), nil
 		case menuQuit:
@@ -261,15 +295,36 @@ func step(cur, dir int) int {
 	return cur
 }
 
-func (m Model) openProfiles() Model {
+// openProfiles shows Profiles with the saved roles ticked. It reads the
+// config, dotfiles and display file again, and probes what is installed
+// only when no probe is kept or running.
+func (m Model) openProfiles() (Model, tea.Cmd) {
 	m.screen = screenProfiles
+	m.status = ""
 	m.cursor = 0
 	m.selected = map[string]bool{}
 	for _, r := range m.sys.Roles {
 		m.selected[r] = true
 	}
-	m.updatePreview()
-	return m
+	m.gen++ // a Review installation plan still coming is ignored
+	m.planner, m.loadErr = m.env.LoadProfiles()
+	var cmd tea.Cmd
+	if m.installed == nil && !m.probing {
+		m.probing, m.installedErr = true, nil
+		cmd = m.probeInstalled()
+	}
+	m.replan()
+	m.view.GotoTop()
+	return m, cmd
+}
+
+// probeInstalled probes what is installed, for the current epoch.
+func (m Model) probeInstalled() tea.Cmd {
+	probe, epoch := m.env.ProbeInstalled, m.epoch
+	return func() tea.Msg {
+		installed, warn, err := probe()
+		return installedMsg{epoch: epoch, installed: installed, warn: warn, err: err}
+	}
 }
 
 // chosen returns the selected roles in the repo's role order.
@@ -283,8 +338,17 @@ func (m Model) chosen() []string {
 	return roles
 }
 
-func (m *Model) updatePreview() {
-	m.preview, m.previewErr = m.env.Preview(m.chosen())
+// replan shows the plan of the drafted roles, once the probe is done.
+func (m *Model) replan() {
+	m.plan, m.previewErr, m.warn = nil, nil, m.installedWarn
+	if m.planner != nil && m.installed != nil {
+		if p, err := m.planner(m.chosen(), m.installed); err != nil {
+			m.previewErr = err
+		} else {
+			m.plan = &p
+		}
+	}
+	m.refreshPlanView()
 }
 
 func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -297,12 +361,15 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if len(m.env.Roles) > 0 {
 			r := m.env.Roles[m.cursor]
 			m.selected[r] = !m.selected[r]
-			m.updatePreview()
+			m.replan()
 		}
 	case key.Matches(msg, keys.Save):
 		if m.previewErr != nil {
 			m.status = "not saved: " + m.previewErr.Error()
 			return m, nil
+		}
+		if m.plan == nil {
+			return m, nil // not ready: probing, or reading or probing failed
 		}
 		roles := m.chosen()
 		if err := m.env.Save(roles); err != nil {
@@ -310,15 +377,30 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.sys = m.env.Detect()
-		m.status = "roles saved to " + m.sys.HostFile + ": " + rolesText(roles)
-		return m.openApply()
+		if pending(m.plan.Items) == 0 {
+			m.screen = screenMain
+			m.status = "Roles saved: " + rolesText(roles) + ". Nothing to install."
+			return m, nil
+		}
+		m.status = ""
+		return m, m.install(m.env.ApplyArgv)
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
 		m.status = ""
 	case key.Matches(msg, keys.Quit):
 		return m, tea.Quit
+	default:
+		var cmd tea.Cmd
+		m.view, cmd = m.view.Update(msg)
+		return m, cmd
 	}
 	return m, nil
+}
+
+// install suspends the TUI to run argv (cdots apply) in the terminal; the
+// main menu comes back with the result.
+func (m Model) install(argv []string) tea.Cmd {
+	return tea.Exec(newApplyCommand(argv), func(err error) tea.Msg { return applyDoneMsg{err: err} })
 }
 
 // openDisplay shows the Display screen with the cursor on the current size,
@@ -344,14 +426,23 @@ func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Down):
 		m.displayCursor = min(m.displayCursor+1, len(display.Sizes)-1)
 	case key.Matches(msg, keys.Enter):
-		name := display.Sizes[m.displayCursor].Name
-		if err := m.env.SaveDisplay(name); err != nil {
+		size := display.Sizes[m.displayCursor]
+		if err := m.env.SaveDisplay(size.Name); err != nil {
 			m.status = "save failed: " + err.Error()
 			return m, nil
 		}
+		active, err := m.env.WriteDisplay()
+		switch {
+		case err != nil:
+			m.status = fmt.Sprintf("%s saved, but ~/%s could not be written: %v", size.Title, display.Target, err)
+		case !active:
+			m.status = size.Title + " saved. Not active yet."
+		default:
+			m.status = "Display set to " + size.Title + "."
+		}
 		m.sys = m.env.Detect()
-		m.status = "display saved to " + m.sys.HostFile + ": " + name
-		return m.openApply()
+		m.screen = screenMain
+		return m, nil
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
 		m.status = ""
@@ -361,7 +452,7 @@ func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// openApply shows the Apply setup screen and starts building the plan.
+// openApply shows the Review installation screen and starts building the plan.
 func (m Model) openApply() (Model, tea.Cmd) {
 	m.screen = screenApply
 	m.loading = true
@@ -391,7 +482,7 @@ func (m Model) updateApply(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.loading || m.plan == nil {
 			return m, nil
 		}
-		return m, tea.Exec(newApplyCommand(m.applyArgv()), func(err error) tea.Msg { return applyDoneMsg{err: err} })
+		return m, m.install(m.applyArgv())
 	case key.Matches(msg, keys.SaveSkips):
 		if m.loading || m.plan == nil {
 			return m, nil
@@ -500,7 +591,7 @@ func (m *Model) showCursor() {
 	}
 }
 
-// group is one section of the plan on the Apply setup screen.
+// group is one section of the plan on Review installation and Profiles.
 type group struct {
 	title string
 	items []plan.Item

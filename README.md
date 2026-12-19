@@ -108,7 +108,13 @@ item on every run, add it to the host file's `skip` key.
 
 `./cdots` with no arguments, in a terminal, opens the TUI (without a terminal,
 for example in a pipe, it prints the usage and exits 1 as before). It is a thin
-layer over the same config, plan and apply code:
+layer over the same config, plan and apply code.
+
+Each action takes one confirmation: Display applies right away, Profiles
+and Review installation show the plan once and `enter` runs it. The main
+menu is Review installation (`a`), Profiles (`p`), Display (`d`),
+Benchmarks (soon) and Quit; every screen returns to it with the result
+in its status line.
 
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and
@@ -117,19 +123,12 @@ layer over the same config, plan and apply code:
   are linked from another checkout: <dir>" when this host's dotfile links
   point into another cdots checkout) and the menu. Benchmarks is a placeholder
   ("soon").
-- **Profiles** (where the TUI starts when the host has no host file yet):
-  tick the roles (`space`); the right side previews what the
-  machine gets, base plus the ticked roles (packages, AUR, Flatpaks, scripts,
-  dotfiles). `enter` writes `roles = [...]` to
-  `config/hosts/<hostname>.toml` (created if missing; an existing file keeps
-  everything else, comments included; if the file has a layout the rewrite
-  cannot handle, nothing is written and the TUI says to edit it by hand) and
-  opens Apply setup.
-- **Apply setup**: probes the machine and shows the plan grouped by package
-  manager, AUR, Flatpak, scripts and dotfiles. `enter` (Apply everything)
-  suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
-  so sudo, pacman and paru can prompt; press Enter afterwards to return, and
-  the plan is rebuilt.
+- **Review installation** (`a`): probes the machine and shows the plan
+  grouped by package manager, AUR, Flatpak, scripts and dotfiles.
+  `enter` (Start installation) suspends the TUI and runs
+  `cdots apply --dir <repo>` in the normal terminal, so sudo, pacman and
+  paru can prompt; press Enter afterwards to return to the menu, which shows
+  "Installation finished." or "Installation failed: ...".
   A dotfile linked from another cdots checkout shows as
   `relink ~/<path> (linked from <dir>)` instead of `replace`, under a notice
   naming that checkout: applying relinks it to the checkout the TUI runs
@@ -142,15 +141,35 @@ layer over the same config, plan and apply code:
   `cdots apply --skip <unticked items>`. `s` adds the unticked items to the
   host file's `skip` key (kept on every run; same rewrite rules as Profiles)
   and rebuilds the plan.
+- **Profiles** (`p`; where the TUI starts when the host has no host file
+  yet): the first time it opens it probes what is installed, for the items
+  of every role, and keeps that until an installation runs (closing and
+  reopening Profiles reuses it; each opening only rereads the config,
+  dotfiles and display file, so a Display change shows). Tick roles with
+  `space`; the plan under the list follows the ticks at once, without
+  reading or probing anything: everything apply would do with those roles,
+  including pending items of base and stale-link removals for unticked
+  roles (their packages stay installed). `pgup`/`pgdn` scroll it when it
+  doesn't fit. Once the plan shows, `enter` writes `roles = [...]` to
+  `config/hosts/<hostname>.toml` (created if missing; an existing file keeps
+  everything else, comments included; if the file has a layout the rewrite
+  cannot handle, nothing is written and the TUI says to edit it by hand) and
+  starts the installation as Review installation does, or, when nothing is
+  pending, returns to the menu with "Roles saved: ... Nothing to install.".
+  `esc` discards the ticks.
 - **Display** (`d`): Small (laptops up to ~14″: font 10.5, padding 6),
   Medium (15–24″: font 12, padding 10) or Large (27″+ or 4K: font 14,
   padding 14) for Alacritty. When a connected monitor's EDID
   (`/sys/class/drm/*/edid`) gives its size, the largest one suggests a size
   (4K wide or 26.5″+ Large, 14.5″+ Medium, else Small); otherwise pick one.
   The cursor starts on the current size, else the suggested one, else
-  Medium. `enter` writes `display = "<size>"` to the host file (same rewrite
-  rules as Profiles) and opens Apply setup, where the plan shows the
-  `local.toml` to write.
+  Medium. `enter` writes `display = "<size>"` to the host file (same
+  rewrite rules as Profiles) and, where `alacritty.toml` is linked, writes
+  `~/.config/alacritty/local.toml` right away (nothing else runs), then
+  returns to the menu with "Display set to Medium." When `alacritty.toml`
+  is not linked yet the menu says "Medium saved. Not active yet." (the next
+  installation writes it); when the write fails it says the size was saved
+  and why the file was not written. `esc` cancels.
 
 Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
 `enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal

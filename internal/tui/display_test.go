@@ -66,28 +66,41 @@ func TestDisplayView(t *testing.T) {
 	}
 }
 
-// S2: enter saves the size, re-detects and opens Apply setup; an error stays.
+// S2: enter saves the size, writes Alacritty's local.toml and returns to
+// the menu with the result; a failed save stays on the screen.
 func TestDisplaySave(t *testing.T) {
-	f := &fakeEnv{display: DisplayInfo{Suggested: "small"}}
-	m, _ := send(t, New(f.env()), keyD)
-	m, _ = send(t, m, keyDown)
-	m, cmd := send(t, m, keyEnter)
-	if !reflect.DeepEqual(f.dispSaves, []string{"medium"}) {
-		t.Fatalf("display saves = %v, want [medium]", f.dispSaves)
+	for _, tc := range []struct {
+		name   string
+		f      *fakeEnv
+		status string
+	}{
+		{"linked", &fakeEnv{}, "Display set to Medium."},
+		{"not linked", &fakeEnv{inactive: true}, "Medium saved. Not active yet."},
+		{"write fails", &fakeEnv{writeErr: errors.New("disk full")}, "Medium saved, but ~/.config/alacritty/local.toml could not be written: disk full"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.f
+			f.display = DisplayInfo{Suggested: "small"}
+			m, _ := send(t, New(f.env()), keyD)
+			m, _ = send(t, m, keyDown)
+			m, cmd := send(t, m, keyEnter)
+			if !reflect.DeepEqual(f.dispSaves, []string{"medium"}) || f.writes != 1 {
+				t.Fatalf("display saves = %v writes = %d, want [medium] and 1", f.dispSaves, f.writes)
+			}
+			if m.screen != screenMain || cmd != nil || f.plans != 0 {
+				t.Fatalf("screen = %d cmd nil = %v plans = %d, want the main menu, nothing else", m.screen, cmd == nil, f.plans)
+			}
+			if f.detects != 2 || m.status != tc.status {
+				t.Fatalf("detects = %d status = %q, want 2 and %q", f.detects, m.status, tc.status)
+			}
+		})
 	}
-	if f.detects != 2 || m.status != "display saved to config/hosts/box.toml: medium" {
-		t.Fatalf("detects = %d status = %q", f.detects, m.status)
-	}
-	if m.screen != screenApply || !m.loading {
-		t.Fatalf("screen = %d loading = %v, want apply and loading", m.screen, m.loading)
-	}
-	runPlanCmd(t, cmd)
 
-	f = &fakeEnv{dispErr: errors.New("read-only")}
-	m, _ = send(t, New(f.env()), keyD)
-	m, cmd = send(t, m, keyEnter)
-	if cmd != nil || m.screen != screenDisplay || m.status != "save failed: read-only" || f.detects != 1 {
-		t.Fatalf("save error: cmd nil = %v screen = %d status = %q detects = %d", cmd == nil, m.screen, m.status, f.detects)
+	f := &fakeEnv{dispErr: errors.New("read-only")}
+	m, _ := send(t, New(f.env()), keyD)
+	m, cmd := send(t, m, keyEnter)
+	if cmd != nil || m.screen != screenDisplay || m.status != "save failed: read-only" || f.detects != 1 || f.writes != 0 {
+		t.Fatalf("save error: cmd nil = %v screen = %d status = %q detects = %d writes = %d", cmd == nil, m.screen, m.status, f.detects, f.writes)
 	}
 }
 
@@ -97,8 +110,8 @@ func TestDisplayEsc(t *testing.T) {
 	m, _ := send(t, New(f.env()), keyD)
 	m, _ = send(t, m, keyDown)
 	m, cmd := send(t, m, keyEsc)
-	if m.screen != screenMain || cmd != nil || f.dispSaves != nil {
-		t.Fatalf("esc: screen = %d cmd nil = %v saves = %v", m.screen, cmd == nil, f.dispSaves)
+	if m.screen != screenMain || cmd != nil || f.dispSaves != nil || f.writes != 0 {
+		t.Fatalf("esc: screen = %d cmd nil = %v saves = %v writes = %d", m.screen, cmd == nil, f.dispSaves, f.writes)
 	}
 }
 

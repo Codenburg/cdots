@@ -27,7 +27,7 @@ func skipEnv() *fakeEnv {
 	}}}
 }
 
-// loadedApply opens Apply setup and delivers its plan.
+// loadedApply opens Review installation and delivers its plan.
 func loadedApply(t *testing.T, f *fakeEnv) Model {
 	t.Helper()
 	m, cmd := send(t, New(f.env()), keyEnter)

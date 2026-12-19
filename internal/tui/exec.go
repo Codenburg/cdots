@@ -12,7 +12,7 @@ import (
 
 // applyCommand runs `cdots apply` in the normal terminal while the TUI is
 // suspended, so sudo, pacman and paru can prompt, then waits for Enter so the
-// output can be read before the TUI comes back.
+// output can be read before the TUI's main menu comes back.
 type applyCommand struct {
 	argv   []string
 	stdin  io.Reader
@@ -36,9 +36,9 @@ func (c *applyCommand) Run() error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.stdin, c.stdout, c.stderr
 	err := cmd.Run()
 	if err != nil {
-		fmt.Fprintf(c.stdout, "\ncdots: apply failed (%v). Press Enter to return to cdots.", err)
+		fmt.Fprintf(c.stdout, "\ncdots: installation failed (%v). Press Enter to return to the menu.", err)
 	} else {
-		fmt.Fprint(c.stdout, "\ncdots: apply finished. Press Enter to return to cdots.")
+		fmt.Fprint(c.stdout, "\ncdots: installation finished. Press Enter to return to the menu.")
 	}
 	_, _ = bufio.NewReader(c.stdin).ReadString('\n')
 	return err
