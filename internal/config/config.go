@@ -21,15 +21,16 @@ type Script struct {
 
 // Config is the merged configuration for one distro, host and its roles.
 type Config struct {
-	Distro   string
-	Host     string
-	Profile  string   // host profile file, or "" when the host has none
-	Roles    []string // roles the host file picks, in its order; never nil
-	Dir      string   // repo dir
-	Packages []string
-	Flatpaks []string
-	AUR      []string
-	Scripts  []Script
+	Distro    string
+	Host      string
+	Profile   string   // host profile file, or "" when the host has none
+	Roles     []string // roles the host file picks, in its order; never nil
+	Dir       string   // repo dir
+	Packages  []string
+	Flatpaks  []string
+	AUR       []string
+	Scripts   []Script
+	SkipLinks []string // ~/... dotfiles the host file skips; nil when none
 }
 
 // kind is what a config file is; it decides which keys it accepts.
@@ -177,6 +178,13 @@ func load(dir, distro, host string, roles []string) (*Config, error) {
 
 	if hostLayer != nil {
 		for _, skip := range dedupe(hostLayer.Skip) {
+			if strings.HasPrefix(skip, "~/") {
+				if !isDotfile(dir, cfg.Roles, skip) {
+					return nil, fmt.Errorf("%s: skip entry %q matches nothing", cfg.Profile, skip)
+				}
+				cfg.SkipLinks = append(cfg.SkipLinks, skip)
+				continue
+			}
 			matched := false
 			for _, list := range []*[]string{&cfg.Packages, &cfg.Flatpaks, &cfg.AUR, &scripts} {
 				if i := slices.Index(*list, skip); i >= 0 {

@@ -22,6 +22,8 @@ type fakeEnv struct {
 	previewErr error
 	plan       plan.Plan
 	planErr    error
+	skipSaves  [][]string
+	skipErr    error
 }
 
 func (f *fakeEnv) env() Env {
@@ -43,6 +45,10 @@ func (f *fakeEnv) env() Env {
 		Plan: func() (plan.Plan, string, error) {
 			f.plans++
 			return f.plan, "", f.planErr
+		},
+		SaveSkips: func(names []string) error {
+			f.skipSaves = append(f.skipSaves, names)
+			return f.skipErr
 		},
 		ApplyArgv: []string{"true"},
 	}

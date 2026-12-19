@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -44,6 +45,7 @@ type Env struct {
 	Preview   func(roles []string) (Preview, error)        // base plus roles, no probing
 	Save      func(roles []string) error                   // writes roles to the host file
 	Plan      func() (p plan.Plan, warn string, err error) // probes and builds the plan
+	SaveSkips func(names []string) error                   // adds names to the host file's skip key
 	ApplyArgv []string                                     // the `cdots apply` command to run
 }
 
@@ -89,7 +91,7 @@ type (
 )
 
 var keys = struct {
-	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles key.Binding
+	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles, SaveSkips key.Binding
 }{
 	Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
 	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
@@ -101,6 +103,8 @@ var keys = struct {
 	Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
 	Apply:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "apply")),
 	Profiles: key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "profiles")),
+
+	SaveSkips: key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "save skips")),
 }
 
 // Model is the TUI state.
@@ -124,6 +128,10 @@ type Model struct {
 	warn    string
 	planErr error
 	view    viewport.Model
+
+	skips      map[string]bool // apply: skippable item names left out
+	skipCursor int             // apply: index into skippable()
+	cursorLine [2]int          // apply: first line and height of the cursor's row in the viewport
 }
 
 // New returns the main screen with the detected system.
@@ -150,6 +158,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.plan = nil
 		}
+		names := m.skippable()
+		for name := range m.skips {
+			if !slices.Contains(names, name) {
+				delete(m.skips, name)
+			}
+		}
+		m.skipCursor = max(min(m.skipCursor, len(names)-1), 0)
 		m.refreshPlanView()
 		m.view.GotoTop()
 		return m, nil
@@ -305,13 +320,111 @@ func (m Model) updateApply(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.loading || m.plan == nil {
 			return m, nil
 		}
-		return m, tea.Exec(newApplyCommand(m.env.ApplyArgv), func(err error) tea.Msg { return applyDoneMsg{err: err} })
+		return m, tea.Exec(newApplyCommand(m.applyArgv()), func(err error) tea.Msg { return applyDoneMsg{err: err} })
+	case key.Matches(msg, keys.SaveSkips):
+		if m.loading || m.plan == nil {
+			return m, nil
+		}
+		names := m.skipped()
+		if len(names) == 0 {
+			m.status = "nothing to save: untick items to skip them"
+			return m, nil
+		}
+		if err := m.env.SaveSkips(names); err != nil {
+			m.status = "save failed: " + err.Error()
+			return m, nil
+		}
+		m.sys = m.env.Detect()
+		m.status = "skip saved to " + m.sys.HostFile + ": " + joinComma(names)
+		return m.openApply()
+	case len(m.skippable()) > 0 && key.Matches(msg, keys.Toggle):
+		name := m.skippable()[m.skipCursor]
+		if m.skips == nil {
+			m.skips = map[string]bool{}
+		}
+		if m.skips[name] {
+			delete(m.skips, name)
+		} else {
+			m.skips[name] = true
+		}
+		m.refreshPlanView()
+	case len(m.skippable()) > 0 && (key.Matches(msg, keys.Up) || key.Matches(msg, keys.Down)):
+		dir := 1
+		if key.Matches(msg, keys.Up) {
+			dir = -1
+		}
+		m.skipCursor = max(min(m.skipCursor+dir, len(m.skippable())-1), 0)
+		m.refreshPlanView()
+		m.showCursor()
 	default:
 		var cmd tea.Cmd
 		m.view, cmd = m.view.Update(msg)
 		return m, cmd
 	}
 	return m, nil
+}
+
+// skippable returns the names of the plan items that can be skipped, in
+// groupPlan order: the pending ones except the Flathub remote and stale-link
+// removals.
+func (m Model) skippable() []string {
+	if m.plan == nil {
+		return nil
+	}
+	var names []string
+	for _, g := range groupPlan(*m.plan) {
+		for _, it := range g.items {
+			if canSkip(it) {
+				names = append(names, it.Name)
+			}
+		}
+	}
+	return names
+}
+
+func canSkip(it plan.Item) bool {
+	return it.Status != plan.StatusOK && it.Status != plan.StatusUnlink && it.Kind != "remote"
+}
+
+// skipped returns the skipped names in skippable order.
+func (m Model) skipped() []string {
+	var names []string
+	for _, name := range m.skippable() {
+		if m.skips[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// applyCounts counts the plan's items to do (not skipped), skipped and ok.
+func (m Model) applyCounts() (todo, skipped, ok int) {
+	if m.plan == nil {
+		return 0, 0, 0
+	}
+	skipped = len(m.skipped())
+	todo = pending(m.plan.Items)
+	return todo - skipped, skipped, len(m.plan.Items) - todo
+}
+
+// applyArgv is the apply command, with --skip when items are skipped.
+func (m Model) applyArgv() []string {
+	argv := slices.Clone(m.env.ApplyArgv)
+	if names := m.skipped(); len(names) > 0 {
+		argv = append(argv, "--skip", strings.Join(names, ","))
+	}
+	return argv
+}
+
+// showCursor scrolls the plan viewport so the cursor's row is visible.
+func (m *Model) showCursor() {
+	top, height := m.cursorLine[0], m.cursorLine[1]
+	switch {
+	case top < m.view.YOffset():
+		m.view.SetYOffset(top)
+	case top+height > m.view.YOffset()+m.view.Height():
+		m.view.SetYOffset(top + height - m.view.Height())
+	}
 }
 
 // group is one section of the plan on the Apply setup screen.

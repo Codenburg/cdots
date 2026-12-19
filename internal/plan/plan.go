@@ -50,6 +50,7 @@ type Plan struct {
 	Roles   []string // roles the host file picks; only read when Profile is not "none"
 	Preview bool     // built without facts: nothing was probed
 	Items   []Item
+	Skipped []string // pending item names left out by Skip, in plan order
 }
 
 // managers maps each distro to its native package manager.
@@ -128,7 +129,8 @@ func linkStatus(st dotfiles.State, source string) string {
 }
 
 // Render writes a header, one aligned "<kind>  <status>  <name>" line per item
-// and a summary of the counts per status (unlink only when there is any).
+// and a summary of the counts per status (unlink and skipped only when there
+// is any).
 func Render(w io.Writer, p Plan) error {
 	var b strings.Builder
 	distro := p.Distro
@@ -152,6 +154,9 @@ func Render(w io.Writer, p Plan) error {
 		counts[StatusOK], counts[StatusInstall], counts[StatusLink], counts[StatusReplace])
 	if counts[StatusUnlink] > 0 {
 		fmt.Fprintf(&b, ", %d to unlink", counts[StatusUnlink])
+	}
+	if len(p.Skipped) > 0 {
+		fmt.Fprintf(&b, ", %d skipped (%s)", len(p.Skipped), strings.Join(p.Skipped, ", "))
 	}
 	b.WriteString("\n")
 	_, err := io.WriteString(w, b.String())

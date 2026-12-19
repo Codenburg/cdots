@@ -59,7 +59,7 @@ func runTUI() error {
 			if err != nil {
 				return tui.Preview{}, err
 			}
-			links, err := dotfiles.List(dir, append([]string{"base"}, cfg.Roles...))
+			links, err := homeLinks(cfg)
 			if err != nil {
 				return tui.Preview{}, err
 			}
@@ -74,6 +74,9 @@ func runTUI() error {
 		},
 		Save: func(roles []string) error {
 			return config.WriteRoles(config.HostFile(dir, host), host, roles)
+		},
+		SaveSkips: func(names []string) error {
+			return config.WriteSkip(config.HostFile(dir, host), host, names)
 		},
 		Plan: func() (plan.Plan, string, error) {
 			var warn bytes.Buffer
@@ -117,7 +120,7 @@ func detect(dir string) tui.System {
 		s.Check = err.Error()
 		return s
 	}
-	links, err := dotfiles.List(dir, append([]string{"base"}, cfg.Roles...))
+	links, err := homeLinks(cfg)
 	if err != nil {
 		s.Check = "config ok, dotfiles: " + err.Error()
 		return s

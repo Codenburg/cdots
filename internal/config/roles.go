@@ -43,15 +43,27 @@ func HostFile(dir, host string) string {
 }
 
 // SetRoles returns the host file content with its top-level roles set to
-// roles. An existing roles key (one line or a multi-line array) is replaced
-// in place; otherwise the key goes after the leading comments and blank
-// lines. Everything else is kept as is.
+// roles (see SetKey).
 func SetRoles(content string, roles []string) string {
-	quoted := make([]string, len(roles))
-	for i, r := range roles {
-		quoted[i] = strconv.Quote(r)
+	return SetKey(content, "roles", tomlList(roles))
+}
+
+// tomlList is a one-line TOML array of quoted strings.
+func tomlList(items []string) string {
+	quoted := make([]string, len(items))
+	for i, it := range items {
+		quoted[i] = strconv.Quote(it)
 	}
-	line := "roles = [" + strings.Join(quoted, ", ") + "]"
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+// SetKey returns the host file content with the top-level key set to value,
+// a TOML literal. An existing key (one line, or a multi-line array when its
+// value starts with "[" and the line has no "]") is replaced in place;
+// otherwise the key goes after the leading comments and blank lines.
+// Everything else is kept as is.
+func SetKey(content, key, value string) string {
+	line := key + " = " + value
 
 	lines := strings.SplitAfter(content, "\n")
 	if lines[len(lines)-1] == "" {
@@ -59,14 +71,14 @@ func SetRoles(content string, roles []string) string {
 	}
 	for i, l := range lines {
 		if strings.HasPrefix(strings.TrimSpace(l), "[") {
-			break // a table: roles is a top-level key
+			break // a table: key is a top-level key
 		}
-		key, _, found := strings.Cut(l, "=")
-		if !found || strings.TrimSpace(key) != "roles" {
+		k, v, found := strings.Cut(l, "=")
+		if !found || strings.TrimSpace(k) != key {
 			continue
 		}
 		end := i
-		if !strings.Contains(l, "]") {
+		if strings.HasPrefix(strings.TrimSpace(v), "[") && !strings.Contains(l, "]") {
 			for end < len(lines)-1 && !strings.Contains(lines[end], "]") {
 				end++
 			}
@@ -94,6 +106,14 @@ func SetRoles(content string, roles []string) string {
 // with exactly those roles, or nothing is written; the file is replaced
 // atomically.
 func WriteRoles(path, host string, roles []string) error {
+	return writeHostKey(path, host, "roles", roles, func(l *layer) []string { return l.Roles })
+}
+
+// writeHostKey sets the top-level list key to values in the host file at
+// path, creating it (with a short header comment) when missing. The new
+// content must parse as a host file whose key (read by got) is exactly
+// values, or nothing is written; the file is replaced atomically.
+func writeHostKey(path, host, key string, values []string, got func(*layer) []string) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		short, _, _ := strings.Cut(host, ".")
@@ -104,7 +124,7 @@ func WriteRoles(path, host string, roles []string) error {
 	} else if err != nil {
 		return fmt.Errorf("read host file: %w", err)
 	}
-	content := SetRoles(string(data), roles)
+	content := SetKey(string(data), key, tomlList(values))
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-*.toml")
 	if err != nil {
@@ -119,8 +139,8 @@ func WriteRoles(path, host string, roles []string) error {
 		return fmt.Errorf("write host file: %w", err)
 	}
 	l, err := readLayer(tmp.Name(), kindHost)
-	if err != nil || !slices.Equal(l.Roles, roles) {
-		return fmt.Errorf("could not set roles in %s automatically (unusual layout); edit it by hand", path)
+	if err != nil || !slices.Equal(got(l), values) {
+		return fmt.Errorf("could not set %s in %s automatically (unusual layout); edit it by hand", key, path)
 	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
 		return fmt.Errorf("write host file: %w", err)

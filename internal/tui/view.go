@@ -67,8 +67,8 @@ func (m Model) footer() string {
 	case screenProfiles:
 		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle, keys.Save, keys.Back}
 	case screenApply:
-		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply everything"))
-		bindings = []key.Binding{applyKey, keys.Refresh, scrollKey, keys.Back, keys.Quit}
+		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply"))
+		bindings = []key.Binding{applyKey, moveKey, skipKey, keys.SaveSkips, keys.Refresh, scrollKey, keys.Back, keys.Quit}
 	default:
 		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Quit}
 	}
@@ -83,7 +83,11 @@ func (m Model) footer() string {
 	return wrapped("", []string{m.status}, m.innerWidth(), accentStyle) + "\n" + hints
 }
 
-var scrollKey = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "scroll"))
+var (
+	moveKey   = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑/↓", "move"))
+	skipKey   = key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "skip"))
+	scrollKey = key.NewBinding(key.WithKeys("pgup", "pgdown"), key.WithHelp("pgup/pgdn", "scroll"))
+)
 
 // innerWidth and innerHeight are the space inside the frame's border and padding.
 func (m Model) innerWidth() int  { return max(m.width-4, 20) }
@@ -341,19 +345,23 @@ func (m Model) viewApply(avail int) string {
 func (m Model) applyHeader() string {
 	width := m.innerWidth()
 	head := titleStyle.Render("Apply setup") + "\n" +
-		wrapped("", []string{"Apply everything: install what is missing, link dotfiles, remove stale links."}, width, dimStyle) + "\n\n"
+		wrapped("", []string{"Apply everything: install what is missing, link dotfiles, remove stale links. Untick items to skip them."}, width, dimStyle) + "\n\n"
 	switch {
 	case m.loading:
 		return head + textStyle.Render("Probing this machine…")
 	case m.planErr != nil:
 		return head + wrapped("✗ ", []string{m.planErr.Error()}, width, boldStyle)
 	case m.plan != nil:
-		todo := pending(m.plan.Items)
-		summary := fmt.Sprintf("%d to do, %d ok", todo, len(m.plan.Items)-todo)
-		if todo == 0 {
+		todo, skipped, ok := m.applyCounts()
+		summary := fmt.Sprintf("%d to do, %d skipped, %d ok", todo, skipped, ok)
+		if todo == 0 && skipped == 0 {
 			summary = "Everything is in place; applying again changes nothing."
 		}
-		return head + wrapped("", []string{summary + "   " + accentStyle.Render("[ enter: Apply everything ]")}, width, textStyle)
+		button := "[ enter: Apply everything ]"
+		if skipped > 0 {
+			button = "[ enter: Apply without the skipped ]"
+		}
+		return head + wrapped("", []string{summary + "   " + accentStyle.Render(button)}, width, textStyle)
 	}
 	return strings.TrimRight(head, "\n")
 }
@@ -369,24 +377,49 @@ func (m *Model) refreshPlanView() {
 		return
 	}
 	var lines []string
-	if m.warn != "" {
-		lines = append(lines, wrapped("", []string{strings.TrimSpace(m.warn)}, width, dimStyle), "")
+	height := 0 // lines so far, for the cursor's position
+	add := func(l string) {
+		lines = append(lines, l)
+		height += lipgloss.Height(l)
 	}
+	if m.warn != "" {
+		add(wrapped("", []string{strings.TrimSpace(m.warn)}, width, dimStyle))
+		add("")
+	}
+	row := 0 // index into skippable()
 	for _, g := range groupPlan(*m.plan) {
 		todo := pending(g.items)
-		lines = append(lines, wrapped(titleStyle.Render(g.title)+" ", []string{fmt.Sprintf("(%d to do, %d total)", todo, len(g.items))}, width, dimStyle))
+		add(wrapped(titleStyle.Render(g.title)+" ", []string{fmt.Sprintf("(%d to do, %d total)", todo, len(g.items))}, width, dimStyle))
 		var ok []string
 		for _, it := range g.items {
 			if it.Status == plan.StatusOK {
 				ok = append(ok, it.Name)
 				continue
 			}
-			lines = append(lines, wrapped("  "+accentStyle.Render(fmt.Sprintf("%-7s", it.Status))+" ", []string{it.Name}, width, textStyle))
+			// A skippable item gets a checkbox: [x] applies it, [ ] skips it.
+			lead, box, style := "  ", "    ", textStyle
+			if canSkip(it) {
+				box = accentStyle.Render("[x]") + " "
+				if m.skips[it.Name] {
+					box, style = dimStyle.Render("[ ]")+" ", dimStyle
+				}
+				if row == m.skipCursor {
+					lead = accentStyle.Render("› ")
+				}
+			}
+			line := wrapped(lead+box+accentStyle.Render(fmt.Sprintf("%-7s", it.Status))+" ", []string{it.Name}, width, style)
+			if canSkip(it) {
+				if row == m.skipCursor {
+					m.cursorLine = [2]int{height, lipgloss.Height(line)}
+				}
+				row++
+			}
+			add(line)
 		}
 		if len(ok) > 0 {
-			lines = append(lines, wrapped(dimStyle.Render("  ok: "), ok, width, dimStyle))
+			add(wrapped(dimStyle.Render("  ok: "), ok, width, dimStyle))
 		}
-		lines = append(lines, "")
+		add("")
 	}
 	m.view.SetContent(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
 }

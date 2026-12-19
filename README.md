@@ -41,6 +41,7 @@ cd ~/cdots                                # your checkout
 ./cdots info                              # distro, host, profile, merged lists
 ./cdots apply --dry-run                   # ok / install / link / replace / unlink per item, changes nothing
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
+./cdots apply --skip vim,~/.bashrc        # leave these items out of this run
 ./cdots apply                             # install what's missing, link dotfiles
 ./cdots help                              # usage
 ```
@@ -56,6 +57,11 @@ symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed.
 
 `--distro` only works with `--dry-run`: it previews another distro's plan from
 this machine without probing anything.
+
+`--skip a,b` leaves the named items out of this run (names as the plan shows
+them, comma-separated; each must be an item that is not `ok`, otherwise apply
+stops with an error); the summary ends with `, N skipped (a, b)`. To skip an
+item on every run, add it to the host file's `skip` key.
 
 ## TUI
 
@@ -79,6 +85,12 @@ layer over the same config, plan and apply code:
   suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
   so sudo, pacman and paru can prompt; press Enter afterwards to return, and
   the plan is rebuilt.
+  Choose what to skip: each pending item has a checkbox (the Flathub remote
+  and stale-link removals have none). Move with the arrows, `space` unticks
+  an item and the summary shows `N to do, M skipped, K ok`; `enter` then runs
+  `cdots apply --skip <unticked items>`. `s` adds the unticked items to the
+  host file's `skip` key (kept on every run; same rewrite rules as Profiles)
+  and rebuilds the plan.
 
 Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
 `enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal
@@ -111,7 +123,7 @@ internal/tui/                  the TUI (Bubble Tea v2) and its embedded logo
 | `scripts`  | every level            | script names from `scripts/`, run in order      |
 | `aur`      | CachyOS only           | AUR packages, installed with `paru`             |
 | `roles`    | host files only        | roles to apply, from `config/roles/`            |
-| `skip`     | host files only        | drop inherited items from the other levels      |
+| `skip`     | host files only        | drop inherited items, or `~/...` dotfiles       |
 | `[<role>]` | distro files only      | table with the list keys above, for that role   |
 
 ```toml
@@ -138,7 +150,7 @@ scripts  = ["gentle-shell"]
 # config/hosts/moby-dick.toml
 roles = ["desktop", "develop"]
 # packages = ["steam"]
-# skip     = ["flashrom"]
+# skip     = ["flashrom", "~/.config/alacritty/alacritty.toml"]
 ```
 
 Rules:
@@ -148,6 +160,10 @@ Rules:
   roles, then the host file; deduplicated, order kept, minus `skip`. Script
   run order follows the same merge, so `gentle-shell` sits at the end of each
   distro's `[develop]` table to run last.
+- **Skip**: a `skip` entry is an item name (package, Flatpak, AUR package or
+  script), or a dotfile written `~/<path>` that must be a file under
+  `home/base/` or `home/<role>/` of a picked role; that dotfile is not
+  linked (a symlink to it already in `$HOME` is planned as `unlink`).
 - **Host file**: `config/hosts/<hostname>.toml`, then the short hostname
   (before the first dot). No file means no host profile and no roles: only
   base applies, and `cdots info` and the plan say so. Roles not picked by the

@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Codenburg/cdots/internal/apply"
@@ -29,7 +31,7 @@ Usage:
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.
-  cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--dir DIR]
+  cdots apply [--dry-run] [--distro cachyos|fedora|mint] [--skip A,B] [--dir DIR]
         Install what is missing and link dotfiles. Run it as your normal
         user: it calls sudo only for the system package manager. A failed
         step is reported, the rest still run, and the run exits 1 at the end;
@@ -45,6 +47,10 @@ Usage:
         --distro only works with --dry-run: it previews another distro's
         plan from this machine, probes nothing and shows every item as
         install (dotfiles as link).
+        --skip leaves out the named items (comma-separated, as the plan
+        names them, e.g. vim,~/.bashrc) for this run; each must be an item
+        that is not ok. To skip one for good, add it to the host file's
+        skip key.
 
 --dir defaults to the executable's directory when it holds config/base.toml,
 else the current directory.
@@ -115,6 +121,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	dryRun := fs.Bool("dry-run", false, "print the plan")
 	distroFlag := fs.String("distro", "", "preview distro")
 	dirFlag := fs.String("dir", "", "repo dir")
+	skipFlag := fs.String("skip", "", "items to leave out")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, usage)
@@ -141,7 +148,11 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg, home, links, facts, p := st.cfg, st.home, st.links, st.facts, st.plan
+	cfg, home, links, facts := st.cfg, st.home, st.links, st.facts
+	p, err := plan.Skip(st.plan, splitList(*skipFlag))
+	if err != nil {
+		return fmt.Errorf("apply: %w", err)
+	}
 	if err := plan.Render(stdout, p); err != nil {
 		return err
 	}
@@ -201,7 +212,7 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	links, err := dotfiles.List(cfg.Dir, append([]string{"base"}, cfg.Roles...))
+	links, err := homeLinks(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +230,28 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 	}
 	p.Profile = profileName(cfg) // same as cdots info
 	return &prepared{cfg: cfg, home: home, links: links, facts: facts, plan: p}, nil
+}
+
+// homeLinks lists the dotfiles of base and the host's roles, minus the ones
+// the host file skips.
+func homeLinks(cfg *config.Config) ([]dotfiles.Link, error) {
+	links, err := dotfiles.List(cfg.Dir, append([]string{"base"}, cfg.Roles...))
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(links, func(l dotfiles.Link) bool { return slices.Contains(cfg.SkipLinks, l.Name()) }), nil
+}
+
+// splitList splits a comma-separated flag value, trimming each name and
+// dropping empty ones.
+func splitList(s string) []string {
+	var names []string
+	for _, name := range strings.Split(s, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // profileName shows the host profile file relative to the repo dir, or "none".
