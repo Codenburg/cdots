@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
@@ -47,6 +48,8 @@ func (m Model) View() tea.View {
 		body = m.viewProfiles()
 	case screenApply:
 		body = m.viewApply(avail)
+	case screenDisplay:
+		body = m.viewDisplay()
 	default:
 		body = m.viewMain(avail)
 	}
@@ -69,8 +72,11 @@ func (m Model) footer() string {
 	case screenApply:
 		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "apply"))
 		bindings = []key.Binding{applyKey, moveKey, skipKey, keys.SaveSkips, keys.Refresh, scrollKey, keys.Back, keys.Quit}
+	case screenDisplay:
+		saveKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "save and apply"))
+		bindings = []key.Binding{keys.Up, keys.Down, saveKey, keys.Back, keys.Quit}
 	default:
-		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Quit}
+		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Display, keys.Quit}
 	}
 	h := help.New()
 	h.Styles.ShortKey = accentStyle
@@ -212,6 +218,10 @@ func (m Model) systemRows() [][2]string {
 	if s.HostFile != "" {
 		host = s.Host + " (" + s.HostFile + ")"
 	}
+	disp := s.Display
+	if disp == "" {
+		disp = "not set"
+	}
 	check := "✓ " + s.Check
 	if !s.CheckOK {
 		check = "✗ " + s.Check
@@ -222,6 +232,7 @@ func (m Model) systemRows() [][2]string {
 		{"kernel", s.Kernel},
 		{"host", host},
 		{"roles", rolesText(s.Roles)},
+		{"display", disp},
 		{"check", check},
 	}
 }
@@ -422,6 +433,38 @@ func (m *Model) refreshPlanView() {
 		add("")
 	}
 	m.view.SetContent(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
+}
+
+func (m Model) viewDisplay() string {
+	width := m.innerWidth()
+	detected := "Monitor size could not be read; pick one."
+	if s, ok := display.Lookup(m.display.Suggested); ok {
+		detected = "Detected " + m.display.Reason + " → " + s.Title + " suggested"
+	}
+	head := titleStyle.Render("Display") + "\n" +
+		wrapped("", []string{"Alacritty's font size and padding for this screen; cdots apply writes ~/" + display.Target + "."}, width, dimStyle) + "\n\n" +
+		wrapped("", []string{detected}, width, textStyle) + "\n"
+
+	var list []string
+	for i, s := range display.Sizes {
+		cursor, radio, title := "  ", "( )", textStyle.Render(s.Title)
+		if i == m.displayCursor {
+			cursor, radio, title = accentStyle.Render("› "), accentStyle.Render("(•)"), titleStyle.Render(s.Title)
+		}
+		desc := fmt.Sprintf("%s · font %g, padding %d", s.Desc, s.Font, s.Padding)
+		var tags []string
+		if s.Name == m.display.Current {
+			tags = append(tags, "current")
+		}
+		if s.Name == m.display.Suggested {
+			tags = append(tags, "suggested")
+		}
+		if len(tags) > 0 {
+			desc += "  " + strings.Join(tags, " · ")
+		}
+		list = append(list, wrapped(cursor+radio+" "+title+"  ", []string{desc}, width, dimStyle))
+	}
+	return head + "\n" + strings.Join(list, "\n")
 }
 
 func contains(items []string, s string) bool {

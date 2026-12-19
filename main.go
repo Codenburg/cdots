@@ -15,6 +15,7 @@ import (
 
 	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/probe"
@@ -26,8 +27,9 @@ const usage = `cdots sets up this machine: installs software and links dotfiles.
 Usage:
   cdots
         In a terminal, open the interactive TUI: detected system, Profiles
-        (pick the roles saved in the host file) and Apply setup (the plan,
-        then cdots apply in the normal terminal).
+        (pick the roles saved in the host file), Apply setup (the plan,
+        then cdots apply in the normal terminal) and Display (the terminal
+        font size and padding for this screen, saved in the host file).
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.
@@ -42,8 +44,11 @@ Usage:
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
         Symlinks left at the paths of files of roles the host no longer
         picks (pointing into the repo's home/) are removed.
+        When the host file sets display, ~/.config/alacritty/local.toml is
+        written for that size (only when its content differs).
         --dry-run prints the plan
-        (ok / install / link / replace / unlink per item) and changes nothing.
+        (ok / install / link / replace / unlink / write per item) and
+        changes nothing.
         --distro only works with --dry-run: it previews another distro's
         plan from this machine, probes nothing and shows every item as
         install (dotfiles as link).
@@ -170,6 +175,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		Home:     home,
 		Backup:   dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
 		States:   facts.Links,
+		Files:    generatedFiles(cfg),
 	})
 	if err != nil {
 		return err
@@ -223,6 +229,10 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 		}
 		facts.Links = dotfiles.Inspect(home, links)
 		facts.Stale = dotfiles.Stale(cfg.Dir, home, links)
+		if content, ok := generatedFiles(cfg)["~/"+display.Target]; ok {
+			data, err := os.ReadFile(filepath.Join(home, display.Target))
+			facts.DisplayOK = err == nil && string(data) == content
+		}
 	}
 	p, err := plan.Build(cfg, links, facts)
 	if err != nil {
@@ -230,6 +240,16 @@ func prepare(dirFlag, distro string, warn io.Writer) (*prepared, error) {
 	}
 	p.Profile = profileName(cfg) // same as cdots info
 	return &prepared{cfg: cfg, home: home, links: links, facts: facts, plan: p}, nil
+}
+
+// generatedFiles is the content of the files apply writes, by plan item
+// name: Alacritty's local.toml when the host file sets display.
+func generatedFiles(cfg *config.Config) map[string]string {
+	s, ok := display.Lookup(cfg.Display)
+	if !ok {
+		return nil
+	}
+	return map[string]string{"~/" + display.Target: display.Alacritty(s)}
 }
 
 // homeLinks lists the dotfiles of base and the host's roles, minus the ones

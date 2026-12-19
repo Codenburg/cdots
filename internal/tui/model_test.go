@@ -24,6 +24,9 @@ type fakeEnv struct {
 	planErr    error
 	skipSaves  [][]string
 	skipErr    error
+	display    DisplayInfo
+	dispSaves  []string
+	dispErr    error
 }
 
 func (f *fakeEnv) env() Env {
@@ -49,6 +52,11 @@ func (f *fakeEnv) env() Env {
 		SaveSkips: func(names []string) error {
 			f.skipSaves = append(f.skipSaves, names)
 			return f.skipErr
+		},
+		Display: func() DisplayInfo { return f.display },
+		SaveDisplay: func(name string) error {
+			f.dispSaves = append(f.dispSaves, name)
+			return f.dispErr
 		},
 		ApplyArgv: []string{"true"},
 	}
@@ -105,6 +113,14 @@ func TestMainMenu(t *testing.T) {
 		t.Fatalf("down: cursor = %d, want %d", m.menu, menuProfiles)
 	}
 	m, _ = send(t, m, keyDown)
+	if m.menu != menuDisplay {
+		t.Fatalf("down: cursor = %d, want %d", m.menu, menuDisplay)
+	}
+	dm, cmd := send(t, m, keyEnter)
+	if dm.screen != screenDisplay || cmd != nil {
+		t.Fatalf("enter on Display: screen = %d cmd = %v, want display and nil", dm.screen, cmd != nil)
+	}
+	m, _ = send(t, m, keyDown)
 	if m.menu != menuQuit {
 		t.Fatalf("down past disabled: cursor = %d, want %d", m.menu, menuQuit)
 	}
@@ -112,13 +128,17 @@ func TestMainMenu(t *testing.T) {
 	if m.menu != menuQuit {
 		t.Fatalf("down at bottom: cursor = %d, want %d", m.menu, menuQuit)
 	}
-	_, cmd := send(t, m, keyEnter)
+	_, cmd = send(t, m, keyEnter)
 	if cmd == nil || !reflect.DeepEqual(cmd(), tea.QuitMsg{}) {
 		t.Fatal("enter on Quit did not return tea.Quit")
 	}
 	m, _ = send(t, m, keyUp)
+	if m.menu != menuDisplay {
+		t.Fatalf("up past disabled: cursor = %d, want %d", m.menu, menuDisplay)
+	}
+	m, _ = send(t, m, keyUp)
 	if m.menu != menuProfiles {
-		t.Fatalf("up past disabled: cursor = %d, want %d", m.menu, menuProfiles)
+		t.Fatalf("up: cursor = %d, want %d", m.menu, menuProfiles)
 	}
 
 	pm, cmd := send(t, m, keyEnter)

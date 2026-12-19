@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 
 	"github.com/charmbracelet/x/term"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/system"
@@ -86,6 +88,17 @@ func runTUI() error {
 			}
 			return st.plan, warn.String(), nil
 		},
+		Display: func() tui.DisplayInfo {
+			info := tui.DisplayInfo{}
+			if cfg, _, err := loadConfig(dir, ""); err == nil {
+				info.Current = cfg.Display
+			}
+			info.Suggested, info.Reason = display.Suggest(monitors())
+			return info
+		},
+		SaveDisplay: func(name string) error {
+			return config.WriteDisplay(config.HostFile(dir, host), host, name)
+		},
 		ApplyArgv: []string{exe, "apply", "--dir", dir},
 	})
 }
@@ -112,6 +125,7 @@ func detect(dir string) tui.System {
 		return s
 	}
 	s.Roles = cfg.Roles
+	s.Display = cfg.Display
 	if cfg.Profile != "" {
 		s.HostFile = rel(dir, cfg.Profile)
 	}
@@ -144,6 +158,33 @@ func detect(dir string) tui.System {
 	}
 	s.CheckOK = linked == len(links) && len(stale) == 0
 	return s
+}
+
+// monitors reads the EDID of each connected screen under /sys/class/drm;
+// screens whose EDID cannot be read are left out.
+func monitors() []display.Monitor {
+	statuses, _ := filepath.Glob("/sys/class/drm/*/status")
+	var list []display.Monitor
+	for _, status := range statuses {
+		if b, err := os.ReadFile(status); err != nil || strings.TrimSpace(string(b)) != "connected" {
+			continue
+		}
+		dir := filepath.Dir(status)
+		edid, err := os.ReadFile(filepath.Join(dir, "edid"))
+		if err != nil {
+			continue
+		}
+		m, ok := display.ParseEDID(edid)
+		if !ok {
+			continue
+		}
+		m.Name = filepath.Base(dir) // card1-eDP-1 -> eDP-1
+		if card, connector, found := strings.Cut(m.Name, "-"); found && strings.HasPrefix(card, "card") {
+			m.Name = connector
+		}
+		list = append(list, m)
+	}
+	return list
 }
 
 // version returns "dev (branch @ commit)" from the repo's git checkout, or

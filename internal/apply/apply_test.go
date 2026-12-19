@@ -1,7 +1,10 @@
 package apply_test
 
 import (
+	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -264,6 +267,63 @@ func TestSteps_LinkInspectError(t *testing.T) {
 	}
 }
 
+// S2: a file to write is its own step, with the content the caller passes.
+func TestSteps_File(t *testing.T) {
+	items := []plan.Item{
+		{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusOK},
+		{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: plan.StatusWrite},
+	}
+	d := dots
+	d.Files = map[string]string{"~/.config/alacritty/local.toml": "[font]\nsize = 10.5\n"}
+	got, err := apply.Steps(plan.Plan{Items: items}, scripts, d)
+	if err != nil {
+		t.Fatalf("Steps() unexpected error: %v", err)
+	}
+	want := []apply.Step{{Name: "write ~/.config/alacritty/local.toml", File: &apply.File{
+		Home: "/home/u", Rel: ".config/alacritty/local.toml", Content: "[font]\nsize = 10.5\n",
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
+	}
+
+	// An ok file produces nothing.
+	items[1].Status = plan.StatusOK
+	if got, err := apply.Steps(plan.Plan{Items: items}, scripts, d); err != nil || len(got) != 0 {
+		t.Errorf("Steps(ok file) = %v, %v; want no steps", got, err)
+	}
+}
+
+// S2: the write step creates the parent dir and replaces the file, 0644.
+func TestFile_Run(t *testing.T) {
+	home := t.TempDir()
+	f := apply.File{Home: home, Rel: ".config/alacritty/local.toml", Content: "new\n"}
+	var out bytes.Buffer
+	if err := f.Run(&out); err != nil {
+		t.Fatalf("Run() unexpected error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(home, f.Rel), []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Run(&out); err != nil {
+		t.Fatalf("Run() over an existing file: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, f.Rel))
+	if err != nil || string(data) != "new\n" {
+		t.Errorf("content = %q, %v; want %q", data, err, "new\n")
+	}
+	if info, err := os.Stat(filepath.Join(home, f.Rel)); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, %v; want 0644", info.Mode().Perm(), err)
+	}
+	line := "==> write ~/.config/alacritty/local.toml\n"
+	if out.String() != line+line {
+		t.Errorf("output = %q, want %q twice", out.String(), line)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(filepath.Join(home, f.Rel)))
+	if len(entries) != 1 {
+		t.Errorf("dir has %d entries, want only local.toml (no temp files left)", len(entries))
+	}
+}
+
 func TestSteps_Errors(t *testing.T) {
 	tests := []struct {
 		name string
@@ -273,6 +333,7 @@ func TestSteps_Errors(t *testing.T) {
 		{name: "script without a resolved path", item: item("script", "zed", true), want: `script "zed": no resolved path`},
 		{name: "unknown item kind", item: item("snap", "x", true), want: `unknown item kind "snap" for "x"`},
 		{name: "link without a repo file", item: plan.Item{Kind: "link", Name: "~/.zshrc", Status: plan.StatusLink}, want: `link "~/.zshrc": no file under home/`},
+		{name: "file without content", item: plan.Item{Kind: "file", Name: "~/.config/alacritty/local.toml", Status: plan.StatusWrite}, want: `file "~/.config/alacritty/local.toml": no content to write`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

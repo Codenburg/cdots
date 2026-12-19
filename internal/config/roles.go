@@ -106,14 +106,14 @@ func SetKey(content, key, value string) string {
 // with exactly those roles, or nothing is written; the file is replaced
 // atomically.
 func WriteRoles(path, host string, roles []string) error {
-	return writeHostKey(path, host, "roles", roles, func(l *layer) []string { return l.Roles })
+	return writeHostKey(path, host, "roles", tomlList(roles), func(l *layer) bool { return slices.Equal(l.Roles, roles) })
 }
 
-// writeHostKey sets the top-level list key to values in the host file at
-// path, creating it (with a short header comment) when missing. The new
-// content must parse as a host file whose key (read by got) is exactly
-// values, or nothing is written; the file is replaced atomically.
-func writeHostKey(path, host, key string, values []string, got func(*layer) []string) error {
+// writeHostKey sets the top-level key to value (a TOML literal) in the host
+// file at path, creating it (with a short header comment) when missing. The
+// new content must parse as a host file for which ok holds, or nothing is
+// written; the file is replaced atomically.
+func writeHostKey(path, host, key, value string, ok func(*layer) bool) error {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		short, _, _ := strings.Cut(host, ".")
@@ -124,7 +124,7 @@ func writeHostKey(path, host, key string, values []string, got func(*layer) []st
 	} else if err != nil {
 		return fmt.Errorf("read host file: %w", err)
 	}
-	content := SetKey(string(data), key, tomlList(values))
+	content := SetKey(string(data), key, value)
 
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".host-*.toml")
 	if err != nil {
@@ -139,7 +139,7 @@ func writeHostKey(path, host, key string, values []string, got func(*layer) []st
 		return fmt.Errorf("write host file: %w", err)
 	}
 	l, err := readLayer(tmp.Name(), kindHost)
-	if err != nil || !slices.Equal(got(l), values) {
+	if err != nil || !ok(l) {
 		return fmt.Errorf("could not set %s in %s automatically (unusual layout); edit it by hand", key, path)
 	}
 	if err := os.Chmod(tmp.Name(), 0o644); err != nil {

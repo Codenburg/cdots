@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/plan"
 )
 
@@ -25,7 +26,15 @@ type System struct {
 	Roles    []string // roles the host file picks
 	Check    string   // result of a quick check (config and dotfiles)
 	CheckOK  bool
-	Err      error // the config could not be loaded
+	Err      error  // the config could not be loaded
+	Display  string // the host file's display size ("" when not set)
+}
+
+// DisplayInfo is what the Display screen starts from.
+type DisplayInfo struct {
+	Current   string // the host file's display size, "" when not set
+	Suggested string // size suggested from the monitors, "" when none could be read
+	Reason    string // which monitor the suggestion comes from, e.g. "eDP-1: 11.6″, 1366 px wide"
 }
 
 // Preview is what the machine gets for a set of roles.
@@ -39,14 +48,16 @@ type Preview struct {
 
 // Env is everything the TUI needs from the rest of cdots.
 type Env struct {
-	Version   string                                       // e.g. "dev (main @ 0d6b3f5)"
-	Roles     []string                                     // roles the repo defines
-	Detect    func() System                                // reads the machine and the host config
-	Preview   func(roles []string) (Preview, error)        // base plus roles, no probing
-	Save      func(roles []string) error                   // writes roles to the host file
-	Plan      func() (p plan.Plan, warn string, err error) // probes and builds the plan
-	SaveSkips func(names []string) error                   // adds names to the host file's skip key
-	ApplyArgv []string                                     // the `cdots apply` command to run
+	Version     string                                       // e.g. "dev (main @ 0d6b3f5)"
+	Roles       []string                                     // roles the repo defines
+	Detect      func() System                                // reads the machine and the host config
+	Preview     func(roles []string) (Preview, error)        // base plus roles, no probing
+	Save        func(roles []string) error                   // writes roles to the host file
+	Plan        func() (p plan.Plan, warn string, err error) // probes and builds the plan
+	SaveSkips   func(names []string) error                   // adds names to the host file's skip key
+	ApplyArgv   []string                                     // the `cdots apply` command to run
+	Display     func() DisplayInfo                           // reads the current and suggested display size
+	SaveDisplay func(name string) error                      // writes display to the host file
 }
 
 type screen int
@@ -55,6 +66,7 @@ const (
 	screenMain screen = iota
 	screenProfiles
 	screenApply
+	screenDisplay
 )
 
 // menuItem is one entry of the main menu.
@@ -66,7 +78,7 @@ type menuItem struct {
 var menu = []menuItem{
 	{title: "Apply setup", desc: "install what is missing and link dotfiles"},
 	{title: "Profiles", desc: "pick the roles of this machine"},
-	{title: "Display", desc: "monitors and scaling", disabled: true},
+	{title: "Display", desc: "terminal font and padding for this screen"},
 	{title: "Benchmarks", desc: "measure this machine", disabled: true},
 	{title: "Quit", desc: "leave cdots"},
 }
@@ -91,7 +103,7 @@ type (
 )
 
 var keys = struct {
-	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles, SaveSkips key.Binding
+	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles, Display, SaveSkips key.Binding
 }{
 	Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
 	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
@@ -103,6 +115,7 @@ var keys = struct {
 	Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
 	Apply:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "apply")),
 	Profiles: key.NewBinding(key.WithKeys("p"), key.WithHelp("p", "profiles")),
+	Display:  key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "display")),
 
 	SaveSkips: key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "save skips")),
 }
@@ -132,6 +145,9 @@ type Model struct {
 	skips      map[string]bool // apply: skippable item names left out
 	skipCursor int             // apply: index into skippable()
 	cursorLine [2]int          // apply: first line and height of the cursor's row in the viewport
+
+	display       DisplayInfo // display: what it starts from
+	displayCursor int         // display: index into display.Sizes
 }
 
 // New returns the main screen with the detected system.
@@ -187,6 +203,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateProfiles(msg)
 		case screenApply:
 			return m.updateApply(msg)
+		case screenDisplay:
+			return m.updateDisplay(msg)
 		}
 	}
 	return m, nil
@@ -205,6 +223,8 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openApply()
 	case key.Matches(msg, keys.Profiles):
 		return m.openProfiles(), nil
+	case key.Matches(msg, keys.Display):
+		return m.openDisplay(), nil
 	case key.Matches(msg, keys.Enter):
 		switch m.menu {
 		case menuApply:
@@ -212,6 +232,8 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openApply()
 		case menuProfiles:
 			return m.openProfiles(), nil
+		case menuDisplay:
+			return m.openDisplay(), nil
 		case menuQuit:
 			return m, tea.Quit
 		}
@@ -280,6 +302,46 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.sys = m.env.Detect()
 		m.status = "roles saved to " + m.sys.HostFile + ": " + rolesText(roles)
+		return m.openApply()
+	case key.Matches(msg, keys.Back):
+		m.screen = screenMain
+		m.status = ""
+	case key.Matches(msg, keys.Quit):
+		return m, tea.Quit
+	}
+	return m, nil
+}
+
+// openDisplay shows the Display screen with the cursor on the current size,
+// else the suggested one, else medium.
+func (m Model) openDisplay() Model {
+	m.screen = screenDisplay
+	m.status = ""
+	m.display = m.env.Display()
+	m.displayCursor = 0
+	for _, name := range []string{m.display.Current, m.display.Suggested, "medium"} {
+		if i := slices.IndexFunc(display.Sizes, func(s display.Size) bool { return s.Name == name }); i >= 0 {
+			m.displayCursor = i
+			break
+		}
+	}
+	return m
+}
+
+func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, keys.Up):
+		m.displayCursor = max(m.displayCursor-1, 0)
+	case key.Matches(msg, keys.Down):
+		m.displayCursor = min(m.displayCursor+1, len(display.Sizes)-1)
+	case key.Matches(msg, keys.Enter):
+		name := display.Sizes[m.displayCursor].Name
+		if err := m.env.SaveDisplay(name); err != nil {
+			m.status = "save failed: " + err.Error()
+			return m, nil
+		}
+		m.sys = m.env.Detect()
+		m.status = "display saved to " + m.sys.HostFile + ": " + name
 		return m.openApply()
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
@@ -382,8 +444,10 @@ func (m Model) skippable() []string {
 	return names
 }
 
+// canSkip: pending items, except the Flathub remote, stale-link removals and
+// generated files (Display controls those; the host skip key cannot name them).
 func canSkip(it plan.Item) bool {
-	return it.Status != plan.StatusOK && it.Status != plan.StatusUnlink && it.Kind != "remote"
+	return it.Status != plan.StatusOK && it.Status != plan.StatusUnlink && it.Kind != "remote" && it.Kind != "file"
 }
 
 // skipped returns the skipped names in skippable order.
@@ -434,8 +498,9 @@ type group struct {
 }
 
 // groupPlan sorts the plan's items into sections: the native package
-// manager, AUR, Flatpak (the Flathub remote too), scripts and dotfiles, in
-// that order, each keeping the plan's order. Empty sections are left out.
+// manager, AUR, Flatpak (the Flathub remote too), scripts and dotfiles (the
+// generated files too), in that order, each keeping the plan's order. Empty
+// sections are left out.
 func groupPlan(p plan.Plan) []group {
 	titles := []string{"", "AUR (paru)", "Flatpak", "Scripts", "Dotfiles"}
 	sections := make([][]plan.Item, len(titles))
@@ -448,7 +513,7 @@ func groupPlan(p plan.Plan) []group {
 			i = 2
 		case "script":
 			i = 3
-		case "link":
+		case "link", "file":
 			i = 4
 		default:
 			titles[0] = "Packages (" + it.Kind + ")"

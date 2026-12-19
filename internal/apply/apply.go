@@ -5,7 +5,9 @@ package apply
 import (
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,7 +18,8 @@ import (
 
 // Step is one unit of work. Its commands run in order and the step stops at
 // the first failing one. Check, when set, must succeed after the commands.
-// Link, when set, links a dotfile in-process instead. Retry, when set, holds
+// Link, when set, links a dotfile in-process instead, and File writes a
+// generated file in-process. Retry, when set, holds
 // one step per name of a batch install: they run only when the batch's last
 // command (the install itself) fails.
 type Step struct {
@@ -25,16 +28,52 @@ type Step struct {
 	Check    []string
 	Link     *dotfiles.Op
 	Retry    []Step
+	File     *File
+}
+
+// File is a generated file to write at $HOME/Rel.
+type File struct {
+	Home    string
+	Rel     string // slash-separated, relative to Home
+	Content string
+}
+
+// Run writes the file: it creates the parent dir, writes a temp file next to
+// the target (0644) and renames it over the target.
+func (f File) Run(w io.Writer) error {
+	fmt.Fprintf(w, "==> write ~/%s\n", f.Rel)
+	target := filepath.Join(f.Home, filepath.FromSlash(f.Rel))
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	if _, err := tmp.WriteString(f.Content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), target)
 }
 
 // Dotfiles is what link steps need: the repo's home dir, the repo files, $HOME, this run's
-// backup dir for replaced targets, and what Inspect saw at each target.
+// backup dir for replaced targets, and what Inspect saw at each target. File
+// steps take their content from Files.
 type Dotfiles struct {
 	RepoHome string // <repo>/home: unlink removes only symlinks into it
 	Links    []dotfiles.Link
 	Home     string
 	Backup   string
 	States   map[string]dotfiles.State // by Link.Rel
+	Files    map[string]string         // generated file content by item Name (~/...)
 }
 
 // installCommand returns the command that installs names of a batched kind.
@@ -89,8 +128,8 @@ func batchStep(kind string, names []string) Step {
 
 // Steps returns the steps for the plan's install items. Native, AUR and
 // Flatpak names are batched into one step per kind, placed where the kind's
-// first missing item is; each script and each link, replace or unlink is
-// its own step. Missing AUR items also need the pacman step (its -Syu runs before
+// first missing item is; each script, each link, replace or unlink and each
+// file to write is its own step. Missing AUR items also need the pacman step (its -Syu runs before
 // paru), even when no native package is missing. Items that are ok produce
 // nothing.
 func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) {
@@ -152,6 +191,13 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 				op.Backup = dots.Backup
 			}
 			steps = append(steps, Step{Name: it.Status + " " + it.Name, Link: op})
+		case "file":
+			content, ok := dots.Files[it.Name]
+			if !ok {
+				return nil, fmt.Errorf("file %q: no content to write", it.Name)
+			}
+			f := &File{Home: dots.Home, Rel: strings.TrimPrefix(it.Name, "~/"), Content: content}
+			steps = append(steps, Step{Name: it.Status + " " + it.Name, File: f})
 		default:
 			return nil, fmt.Errorf("unknown item kind %q for %q", it.Kind, it.Name)
 		}
@@ -241,6 +287,9 @@ func needsSudo(s Step) bool {
 func runStep(s Step, stdin io.Reader, stdout, stderr io.Writer) (retry bool, err error) {
 	if s.Link != nil {
 		return false, s.Link.Run(stdout)
+	}
+	if s.File != nil {
+		return false, s.File.Run(stdout)
 	}
 	for i, argv := range s.Commands {
 		fmt.Fprintf(stdout, "==> %s\n", shellJoin(argv))

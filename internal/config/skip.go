@@ -36,5 +36,5 @@ func WriteSkip(path, host string, names []string) error {
 		skip = l.Skip
 	}
 	skip = dedupe(slices.Concat(skip, names))
-	return writeHostKey(path, host, "skip", skip, func(l *layer) []string { return l.Skip })
+	return writeHostKey(path, host, "skip", tomlList(skip), func(l *layer) bool { return slices.Equal(l.Skip, skip) })
 }

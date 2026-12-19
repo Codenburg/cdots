@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Codenburg/cdots/internal/config"
+	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/dotfiles"
 )
 
@@ -19,11 +20,13 @@ const (
 	StatusLink    = "link"
 	StatusReplace = "replace"
 	StatusUnlink  = "unlink" // a stale dotfile symlink, removed by apply
+	StatusWrite   = "write"  // a generated file whose content differs, written by apply
 )
 
 // Item is one thing cdots manages. Kind is the native manager name
-// (pacman, dnf, apt), "aur", "remote", "flatpak", "script" or "link"
-// (a dotfile; its Name is the ~/... target).
+// (pacman, dnf, apt), "aur", "remote", "flatpak", "script", "link"
+// (a dotfile; its Name is the ~/... target) or "file" (a file cdots
+// generates, e.g. Alacritty's local.toml; its Name is the ~/... target).
 type Item struct {
 	Kind   string
 	Name   string
@@ -40,6 +43,7 @@ type Facts struct {
 	Scripts       map[string]bool           // script names whose installed() succeeded
 	Links         map[string]dotfiles.State // dotfile targets by Link.Rel; absent means missing
 	Stale         []string                  // stale dotfile symlinks (dotfiles.Stale), planned as unlink
+	DisplayOK     bool                      // the display file already has the content for cfg.Display
 }
 
 // Plan is the ordered list of items for one distro and host.
@@ -63,7 +67,8 @@ var managers = map[string]string{
 // Build returns the plan for cfg and the dotfile links. A nil facts means
 // preview: every item is install and every link is link.
 // Order: native packages, AUR (CachyOS only), the Flathub remote, flatpaks,
-// scripts, stale links (unlink), links.
+// scripts, stale links (unlink), links, and the display file when the host
+// sets display.
 func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error) {
 	manager, ok := managers[cfg.Distro]
 	if !ok {
@@ -108,6 +113,13 @@ func Build(cfg *config.Config, links []dotfiles.Link, facts *Facts) (Plan, error
 	for _, l := range links {
 		p.Items = append(p.Items, Item{Kind: "link", Name: l.Name(), Status: linkStatus(facts.Links[l.Rel], l.Source)})
 	}
+	if cfg.Display != "" {
+		status := StatusWrite
+		if facts.DisplayOK {
+			status = StatusOK
+		}
+		p.Items = append(p.Items, Item{Kind: "file", Name: "~/" + display.Target, Status: status})
+	}
 	return p, nil
 }
 
@@ -129,8 +141,8 @@ func linkStatus(st dotfiles.State, source string) string {
 }
 
 // Render writes a header, one aligned "<kind>  <status>  <name>" line per item
-// and a summary of the counts per status (unlink and skipped only when there
-// is any).
+// and a summary of the counts per status (unlink, write and skipped only
+// when there is any).
 func Render(w io.Writer, p Plan) error {
 	var b strings.Builder
 	distro := p.Distro
@@ -154,6 +166,9 @@ func Render(w io.Writer, p Plan) error {
 		counts[StatusOK], counts[StatusInstall], counts[StatusLink], counts[StatusReplace])
 	if counts[StatusUnlink] > 0 {
 		fmt.Fprintf(&b, ", %d to unlink", counts[StatusUnlink])
+	}
+	if counts[StatusWrite] > 0 {
+		fmt.Fprintf(&b, ", %d to write", counts[StatusWrite])
 	}
 	if len(p.Skipped) > 0 {
 		fmt.Fprintf(&b, ", %d skipped (%s)", len(p.Skipped), strings.Join(p.Skipped, ", "))

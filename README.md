@@ -39,7 +39,7 @@ from there (rebuild with `go build -o cdots .` after pulling):
 cd ~/cdots                                # your checkout
 ./cdots                                   # interactive TUI (see below)
 ./cdots info                              # distro, host, profile, merged lists
-./cdots apply --dry-run                   # ok / install / link / replace / unlink per item, changes nothing
+./cdots apply --dry-run                   # ok / install / link / replace / unlink / write per item, changes nothing
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
 ./cdots apply --skip vim,~/.bashrc        # leave these items out of this run
 ./cdots apply                             # install what's missing, link dotfiles
@@ -53,7 +53,9 @@ else the current directory.
 Plan statuses: `ok` already there; `install` missing, will be installed;
 `link` dotfile target missing, will be symlinked; `replace` something else is
 at the target, it is backed up and replaced by the symlink; `unlink` a stale
-symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed.
+symlink into the repo's `home/` (see [Dotfiles](#dotfiles)), it is removed;
+`write` a file cdots generates (Alacritty's `local.toml`, see
+[Display](#display)) is missing or differs, it is written.
 
 `--distro` only works with `--dry-run`: it previews another distro's plan from
 this machine without probing anything.
@@ -72,7 +74,8 @@ layer over the same config, plan and apply code:
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and
   host file, roles, and a quick check: config loads, dotfiles linked, stale
-  links) and the menu. Display and Benchmarks are placeholders ("soon").
+  links), the display size and the menu. Benchmarks is a placeholder
+  ("soon").
 - **Profiles**: tick the roles (`space`); the right side previews what the
   machine gets, base plus the ticked roles (packages, AUR, Flatpaks, scripts,
   dotfiles). `enter` writes `roles = [...]` to
@@ -85,12 +88,21 @@ layer over the same config, plan and apply code:
   suspends the TUI and runs `cdots apply --dir <repo>` in the normal terminal,
   so sudo, pacman and paru can prompt; press Enter afterwards to return, and
   the plan is rebuilt.
-  Choose what to skip: each pending item has a checkbox (the Flathub remote
-  and stale-link removals have none). Move with the arrows, `space` unticks
+  Choose what to skip: each pending item has a checkbox (the Flathub remote,
+  stale-link removals and the Display file have none). Move with the arrows, `space` unticks
   an item and the summary shows `N to do, M skipped, K ok`; `enter` then runs
   `cdots apply --skip <unticked items>`. `s` adds the unticked items to the
   host file's `skip` key (kept on every run; same rewrite rules as Profiles)
   and rebuilds the plan.
+- **Display** (`d`): Small (laptops up to ~14″: font 10.5, padding 6),
+  Medium (15–24″: font 12, padding 10) or Large (27″+ or 4K: font 14,
+  padding 14) for Alacritty. When a connected monitor's EDID
+  (`/sys/class/drm/*/edid`) gives its size, the largest one suggests a size
+  (4K wide or 26.5″+ Large, 14.5″+ Medium, else Small); otherwise pick one.
+  The cursor starts on the current size, else the suggested one, else
+  Medium. `enter` writes `display = "<size>"` to the host file (same rewrite
+  rules as Profiles) and opens Apply setup, where the plan shows the
+  `local.toml` to write.
 
 Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
 `enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal
@@ -124,6 +136,7 @@ internal/tui/                  the TUI (Bubble Tea v2) and its embedded logo
 | `aur`      | CachyOS only           | AUR packages, installed with `paru`             |
 | `roles`    | host files only        | roles to apply, from `config/roles/`            |
 | `skip`     | host files only        | drop inherited items, or `~/...` dotfiles       |
+| `display`  | host files only        | `small`, `medium` or `large` (Alacritty size)   |
 | `[<role>]` | distro files only      | table with the list keys above, for that role   |
 
 ```toml
@@ -151,6 +164,7 @@ scripts  = ["gentle-shell"]
 roles = ["desktop", "develop"]
 # packages = ["steam"]
 # skip     = ["flashrom", "~/.config/alacritty/alacritty.toml"]
+# display  = "small"
 ```
 
 Rules:
@@ -168,7 +182,8 @@ Rules:
   (before the first dot). No file means no host profile and no roles: only
   base applies, and `cdots info` and the plan say so. Roles not picked by the
   host are ignored, including their distro tables and `home/<role>/`.
-- **Errors**: unknown keys, `roles` or `skip` outside a host file, a role
+- **Errors**: unknown keys, `roles`, `skip` or `display` outside a host
+  file, a `display` other than `small`, `medium` or `large`, a role
   with no `config/roles/<role>.toml` (or a name that isn't a plain name, or
   `base`), a distro `[table]` that isn't a role, a `skip` entry that matches
   nothing, a non-empty `aur` list on Fedora or Mint, and a listed script with
@@ -216,6 +231,16 @@ points to a file inside `<repo>/home/`, checked again right before removing;
 a symlink to a whole dir is yours and is left alone. A link to a file you
 deleted from the repo is not found this way; remove it by hand.
 
+### Display
+
+`home/desktop/.config/alacritty/alacritty.toml` imports
+`~/.config/alacritty/local.toml` and sets no `font.size` (Alacritty lets the
+main file override what it imports). When the host file sets `display`,
+apply writes that `local.toml` (a real file, not a link) with the size's
+font and padding, and only when its content differs, so a second apply
+changes nothing. Without `display` there is no `local.toml` and Alacritty
+uses its default font size.
+
 ## What `cdots apply` does
 
 - Runs as your normal user. `sudo` is used for `pacman`, `dnf` and `apt-get`,
@@ -244,6 +269,8 @@ deleted from the repo is not found this way; remove it by hand.
     `sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y <missing packages>`.
   - If a batch install fails, each name is retried on its own without
     refreshing again (pacman retries use `-Su`).
+- With `display` set, `~/.config/alacritty/local.toml` is written in place
+  (temp file, then rename) when it is missing or differs.
 - Re-running only does what is missing; when nothing is missing, no package
   manager runs and nothing is upgraded.
 

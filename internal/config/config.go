@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Codenburg/cdots/internal/display"
 )
 
 // Script is a script name with its resolved file.
@@ -31,6 +33,7 @@ type Config struct {
 	AUR       []string
 	Scripts   []Script
 	SkipLinks []string // ~/... dotfiles the host file skips; nil when none
+	Display   string   // host display size (display.Sizes name); "" when unset
 }
 
 // kind is what a config file is; it decides which keys it accepts.
@@ -39,7 +42,7 @@ type kind int
 const (
 	kindBase   kind = iota // base.toml and roles/<role>.toml: the item lists
 	kindDistro             // <distro>.toml: the item lists plus one table per role
-	kindHost               // hosts/<host>.toml: the item lists plus roles and skip
+	kindHost               // hosts/<host>.toml: the item lists plus roles, skip and display
 )
 
 // layer is one config file (or one role table of a distro file).
@@ -50,6 +53,7 @@ type layer struct {
 	AUR      []string `toml:"aur"`
 	Skip     []string `toml:"skip"`  // host files only
 	Roles    []string `toml:"roles"` // host files only
+	Display  string   // host files only
 
 	tables map[string]*layer // distro files only: role name -> its table
 }
@@ -134,6 +138,7 @@ func load(dir, distro, host string, roles []string) (*Config, error) {
 		}
 		cfg.Profile = path
 		cfg.Roles = dedupe(hostLayer.Roles)
+		cfg.Display = hostLayer.Display
 		break
 	}
 	if roles != nil {
@@ -255,6 +260,13 @@ func readLayer(path string, k kind) (*layer, error) {
 		case slices.Contains(listKeys, name) || (k == kindHost && (name == "skip" || name == "roles")):
 			if err := md.PrimitiveDecode(raw[name], fields[name]); err != nil {
 				return nil, fmt.Errorf("%s: %s: %w", path, name, err)
+			}
+		case k == kindHost && name == "display":
+			if err := md.PrimitiveDecode(raw[name], &l.Display); err != nil {
+				return nil, fmt.Errorf("%s: %s: %w", path, name, err)
+			}
+			if _, ok := display.Lookup(l.Display); !ok {
+				return nil, fmt.Errorf("%s: display %q: want %s", path, l.Display, sizeNames())
 			}
 		case k == kindDistro && md.Type(name) == "Hash":
 			t := &layer{}
