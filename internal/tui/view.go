@@ -383,6 +383,7 @@ func (m *Model) refreshPlanView() {
 	width := m.innerWidth()
 	m.view.SetWidth(width)
 	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.footer())-lipgloss.Height(m.applyHeader())-2, 1))
+	m.cursorLine = [2]int{} // no skippable row: the top
 	if m.plan == nil {
 		m.view.SetContent("")
 		return
@@ -399,8 +400,7 @@ func (m *Model) refreshPlanView() {
 	}
 	row := 0 // index into skippable()
 	for _, g := range groupPlan(*m.plan) {
-		todo := pending(g.items)
-		add(wrapped(titleStyle.Render(g.title)+" ", []string{fmt.Sprintf("(%d to do, %d total)", todo, len(g.items))}, width, dimStyle))
+		add(wrapped(titleStyle.Render(g.title)+" ", []string{m.groupCounts(g)}, width, dimStyle))
 		var ok []string
 		for _, it := range g.items {
 			if it.Status == plan.StatusOK {
@@ -433,6 +433,22 @@ func (m *Model) refreshPlanView() {
 		add("")
 	}
 	m.view.SetContent(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
+}
+
+// groupCounts is a group heading's counts: "(N to do, T total)", with
+// ", M skipped" when some of its items are skipped. To do leaves those out.
+func (m Model) groupCounts(g group) string {
+	skipped := 0
+	for _, it := range g.items {
+		if canSkip(it) && m.skips[it.Name] {
+			skipped++
+		}
+	}
+	s := fmt.Sprintf("(%d to do, %d total", pending(g.items)-skipped, len(g.items))
+	if skipped > 0 {
+		s += fmt.Sprintf(", %d skipped", skipped)
+	}
+	return s + ")"
 }
 
 func (m Model) viewDisplay() string {

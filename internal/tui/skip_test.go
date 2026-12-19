@@ -2,11 +2,13 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Codenburg/cdots/internal/plan"
 )
@@ -106,5 +108,47 @@ func TestApplySaveSkips(t *testing.T) {
 	m, cmd = send(t, m, keyS)
 	if cmd != nil || m.status != "save failed: read-only" || m.loading {
 		t.Fatalf("save error: cmd nil = %v status = %q loading = %v", cmd == nil, m.status, m.loading)
+	}
+}
+
+// S7: a group's "to do" count leaves out its skipped items, and toggling a
+// skip updates the heading.
+func TestApplyGroupCountsSkips(t *testing.T) {
+	m := loadedApply(t, skipEnv())
+	content := func() string { return ansi.Strip(m.view.GetContent()) }
+	if !strings.Contains(content(), "Dotfiles (2 to do, 2 total)") {
+		t.Fatalf("no skips: heading missing:\n%s", content())
+	}
+	m, _ = send(t, m, keyDown)
+	m, _ = send(t, m, keyDown)
+	m, _ = send(t, m, keySpace) // skip ~/.bashrc
+	if !strings.Contains(content(), "Dotfiles (1 to do, 2 total, 1 skipped)") {
+		t.Fatalf("after skip: heading missing:\n%s", content())
+	}
+	m, _ = send(t, m, keySpace) // ~/.bashrc back on
+	if !strings.Contains(content(), "Dotfiles (2 to do, 2 total)") || strings.Contains(content(), "skipped)") {
+		t.Fatalf("after unskip: heading wrong:\n%s", content())
+	}
+}
+
+// S8: after a refresh the skip cursor stays on screen.
+func TestApplyCursorVisibleAfterRefresh(t *testing.T) {
+	f := &fakeEnv{}
+	for i := range 40 {
+		f.plan.Items = append(f.plan.Items, plan.Item{Kind: "pacman", Name: fmt.Sprintf("pkg%02d", i), Status: plan.StatusInstall})
+	}
+	m := loadedApply(t, f)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 20})
+	for range 39 {
+		m, _ = send(t, m, keyDown)
+	}
+	m, cmd := send(t, m, keyR)
+	m, _ = send(t, m, runPlanCmd(t, cmd))
+	if m.skipCursor != 39 {
+		t.Fatalf("skipCursor = %d, want 39", m.skipCursor)
+	}
+	top, off, h := m.cursorLine[0], m.view.YOffset(), m.view.Height()
+	if top < off || top >= off+h {
+		t.Fatalf("cursor line %d outside the viewport [%d, %d)", top, off, off+h)
 	}
 }

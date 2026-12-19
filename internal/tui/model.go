@@ -183,6 +183,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.skipCursor = max(min(m.skipCursor, len(names)-1), 0)
 		m.refreshPlanView()
 		m.view.GotoTop()
+		m.showCursor()
 		return m, nil
 	case applyDoneMsg:
 		m.sys = m.env.Detect()
