@@ -110,13 +110,13 @@ type (
 )
 
 var keys = struct {
-	Up, Down, Enter, Toggle, Save, Back, Quit, Refresh, Apply, Profiles, Display, SaveSkips key.Binding
+	Up, Down, Enter, Toggle, ShowOK, Back, Quit, Refresh, Apply, Profiles, Display, SaveSkips key.Binding
 }{
 	Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
 	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
 	Enter:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
 	Toggle:   key.NewBinding(key.WithKeys("space", "x"), key.WithHelp("space", "toggle")),
-	Save:     key.NewBinding(key.WithKeys("enter", "s"), key.WithHelp("enter", "save and install")),
+	ShowOK:   key.NewBinding(key.WithKeys("o"), key.WithHelp("o", "toggle ok")),
 	Back:     key.NewBinding(key.WithKeys("esc", "backspace"), key.WithHelp("esc", "back")),
 	Quit:     key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "quit")),
 	Refresh:  key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "refresh")),
@@ -138,6 +138,7 @@ type Model struct {
 	menu int // main menu cursor
 
 	cursor     int             // profiles cursor
+	showOK     bool            // profiles: expand the already-in-place lists
 	selected   map[string]bool // profiles selection (the draft)
 	planner    Planner         // profiles: plans from what was read on open
 	loadErr    error           // profiles: reading on open failed
@@ -307,6 +308,7 @@ func (m Model) openProfiles() (Model, tea.Cmd) {
 	m.screen = screenProfiles
 	m.status = ""
 	m.cursor = 0
+	m.showOK = false
 	m.selected = map[string]bool{}
 	for _, r := range m.sys.Roles {
 		m.selected[r] = true
@@ -368,7 +370,10 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.selected[r] = !m.selected[r]
 			m.replan()
 		}
-	case key.Matches(msg, keys.Save):
+	case key.Matches(msg, keys.ShowOK):
+		m.showOK = !m.showOK
+		m.refreshPlanView()
+	case key.Matches(msg, keys.Enter):
 		if m.previewErr != nil {
 			m.status = "not saved: " + m.previewErr.Error()
 			return m, nil

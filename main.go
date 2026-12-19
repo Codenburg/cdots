@@ -28,8 +28,9 @@ Usage:
   cdots
         In a terminal, open the interactive TUI: detected system, Review
         installation (the plan; Start installation runs cdots apply in the
-        normal terminal), Profiles (tick roles and see the plan; enter
-        saves them in the host file and starts the installation) and
+        normal terminal), Profiles (tick roles; pending changes come first,
+        o toggles details for items already in place; Enter saves roles
+        in the host file and runs any pending work, Esc discards) and
         Display (the terminal font size and padding for this screen; enter
         saves it in the host file and writes Alacritty's local.toml right
         away). A host with no host file yet starts on Profiles.

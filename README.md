@@ -149,14 +149,16 @@ in its status line.
   `space`; the plan under the list follows the ticks at once, without
   reading or probing anything: everything apply would do with those roles,
   including pending items of base and stale-link removals for unticked
-  roles (their packages stay installed). `pgup`/`pgdn` scroll it when it
-  doesn't fit. Once the plan shows, `enter` writes `roles = [...]` to
-  `config/hosts/<hostname>.toml` (created if missing; an existing file keeps
-  everything else, comments included; if the file has a layout the rewrite
-  cannot handle, nothing is written and the TUI says to edit it by hand) and
-  starts the installation as Review installation does, or, when nothing is
-  pending, returns to the menu with "Roles saved: ... Nothing to install.".
-  `esc` discards the ticks.
+  roles (their packages stay installed). Pending changes come first, then
+  one count per group already in place (e.g. `Packages: 13 ok`). Press `o`
+  to show or hide those names and `pgup`/`pgdn` to scroll.
+  Only `enter` confirms; `esc` discards the ticks. **Save** writes
+  `roles = [...]` to `config/hosts/<hostname>.toml` and returns to the menu.
+  **Save and apply** also applies pending dotfile changes. **Save and install**
+  runs the full plan when software is missing. Both run in the normal terminal.
+  The host file is created if missing; an existing file keeps everything
+  else, comments included. If the layout prevents an automatic edit, nothing
+  is written and the TUI says to edit it by hand.
 - **Display** (`d`): Small (laptops up to ~14″: font 10.5, padding 6),
   Medium (15–24″: font 12, padding 10) or Large (27″+ or 4K: font 14,
   padding 14) for Alacritty. When a connected monitor's EDID

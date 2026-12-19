@@ -324,7 +324,7 @@ func TestProfilesPlan(t *testing.T) {
 	m := openedProfiles(t, f)
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	content := ansi.Strip(m.view.GetContent())
-	for _, want := range []string{"install git", "unlink  ~/.old", "write   ~/.config/alacritty/local.toml", "link    ~/.desktop", "ok: vim"} {
+	for _, want := range []string{"install git", "unlink  ~/.old", "write   ~/.config/alacritty/local.toml", "link    ~/.desktop", "Packages: 1 ok"} {
 		if !strings.Contains(content, want) {
 			t.Errorf("plan missing %q:\n%s", want, content)
 		}
@@ -332,7 +332,7 @@ func TestProfilesPlan(t *testing.T) {
 	if strings.Contains(content, "[x]") {
 		t.Errorf("plan has checkboxes:\n%s", content)
 	}
-	if head := ansi.Strip(m.profilesHeader(false)); !strings.Contains(head, "34 to do, 1 ok") || !strings.Contains(head, "[ enter: Save and start installation ]") {
+	if head := ansi.Strip(m.profilesHeader(false)); !strings.Contains(head, "34 to do, 1 ok") || !strings.Contains(head, "[ enter: Save and install ]") {
 		t.Errorf("header:\n%s", head)
 	}
 	if m.view.TotalLineCount() <= m.view.Height() {
@@ -344,6 +344,53 @@ func TestProfilesPlan(t *testing.T) {
 	}
 	if lipgloss.Height(ansi.Strip(m.View().Content)) > 24 {
 		t.Fatal("view taller than the terminal")
+	}
+}
+
+func TestProfilesAlreadyInPlace(t *testing.T) {
+	f := skipEnv()
+	f.plan.Items = append(f.plan.Items, plan.Item{Kind: "script", Name: "fnm", Status: plan.StatusOK})
+	m := openedProfiles(t, f)
+	content := func() string { return ansi.Strip(m.view.GetContent()) }
+	collapsed := content()
+	if !strings.Contains(ansi.Strip(m.footer()), "o toggle ok") || !strings.HasSuffix(collapsed, "Packages: 1 ok\nScripts: 1 ok") || strings.Contains(collapsed, "vim") || strings.Contains(collapsed, "fnm") || strings.Contains(collapsed, "0 to do") {
+		t.Errorf("expected only summaries after pending work:\n%s\n%s", collapsed, m.footer())
+	}
+	o := tea.KeyPressMsg{Code: 'o', Text: "o"}
+	m, _ = send(t, m, o)
+	if got := content(); !strings.Contains(got, "vim") || !strings.Contains(got, "fnm") || strings.Index(got, "vim") < strings.Index(got, "~/.bashrc") {
+		t.Errorf("expanded plan:\n%s", got)
+	}
+	m, _ = send(t, m, o)
+	if content() != collapsed || f.probes != 1 || len(f.planned) != 1 || len(f.saves) != 0 {
+		t.Error("toggle did not restore the summary without replanning or saving")
+	}
+}
+
+func TestProfilesConfirmation(t *testing.T) {
+	for _, tc := range []struct{ status, label string }{
+		{plan.StatusOK, "Save"},
+		{plan.StatusUnlink, "Save and apply"},
+		{plan.StatusInstall, "Save and install"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			it := plan.Item{Kind: "link", Name: "~/.old", Status: tc.status}
+			if tc.status == plan.StatusInstall {
+				it.Kind, it.Name = "script", "fnm"
+			}
+			f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{it}}}
+			m := openedProfiles(t, f)
+			head, foot := ansi.Strip(m.profilesHeader(false)), ansi.Strip(m.footer())
+			if !strings.Contains(head, "[ enter: "+tc.label+" ]") || !strings.Contains(foot, "enter "+tc.label+" •") {
+				t.Errorf("want %q in header and footer:\n%s\n%s", tc.label, head, foot)
+			}
+			if _, cmd := send(t, m, keyS); cmd != nil || f.saves != nil {
+				t.Fatal("s confirmed Profiles")
+			}
+			if _, cmd := send(t, m, keyEnter); len(f.saves) != 1 || isExec(cmd) != (tc.status != plan.StatusOK) {
+				t.Fatal("Enter did not perform the displayed action")
+			}
+		})
 	}
 }
 

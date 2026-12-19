@@ -70,7 +70,13 @@ func (m Model) footer() string {
 	switch m.screen {
 	case screenProfiles:
 		discardKey := key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "discard"))
-		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle, keys.Save, scrollKey, discardKey, keys.Quit}
+		bindings = []key.Binding{keys.Up, keys.Down, keys.Toggle}
+		if m.plan != nil {
+			confirm := keys.Enter
+			confirm.SetHelp("enter", m.profileAction())
+			bindings = append(bindings, confirm, keys.ShowOK)
+		}
+		bindings = append(bindings, scrollKey, discardKey, keys.Quit)
 	case screenApply:
 		applyKey := key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "start installation"))
 		bindings = []key.Binding{applyKey, moveKey, skipKey, keys.SaveSkips, keys.Refresh, scrollKey, keys.Back, keys.Quit}
@@ -331,6 +337,20 @@ func (m Model) menuView(width int) string {
 	return strings.Join(lines, "\n")
 }
 
+// profileAction labels Enter in both the header and footer of a ready plan.
+func (m Model) profileAction() string {
+	action := "Save"
+	for _, it := range m.plan.Items {
+		if it.Status == plan.StatusInstall {
+			return "Save and install"
+		}
+		if it.Status != plan.StatusOK {
+			action = "Save and apply"
+		}
+	}
+	return action
+}
+
 // profilesHeader is the role list (the draft), what it adds up to and the
 // plan's summary with the Enter action. Compact leaves out the description,
 // the blank lines and the "This machine gets" line, for short terminals.
@@ -372,10 +392,11 @@ func (m Model) profilesHeader(compact bool) string {
 		return head + wrapped("✗ ", []string{m.previewErr.Error()}, width, boldStyle)
 	case m.plan != nil:
 		todo := pending(m.plan.Items)
-		summary, button := fmt.Sprintf("%d to do, %d ok", todo, len(m.plan.Items)-todo), "[ enter: Save and start installation ]"
+		summary := fmt.Sprintf("%d to do, %d ok", todo, len(m.plan.Items)-todo)
 		if todo == 0 {
-			summary, button = "Nothing to install.", "[ enter: Save ]"
+			summary = "Nothing to install."
 		}
+		button := "[ enter: " + m.profileAction() + " ]"
 		return head + wrapped("", []string{summary + "   " + accentStyle.Render(button)}, width, textStyle)
 	}
 	return strings.TrimRight(head, "\n")
@@ -465,8 +486,12 @@ func (m *Model) refreshPlanView() {
 	}
 	boxes := m.screen == screenApply // only Review installation skips items
 	row := 0                         // index into skippable()
+	var summaries []string
 	for _, g := range groupPlan(*m.plan) {
-		add(wrapped(titleStyle.Render(g.title)+" ", []string{m.groupCounts(g)}, width, dimStyle))
+		hasWork := boxes || pending(g.items) > 0
+		if hasWork {
+			add(wrapped(titleStyle.Render(g.title)+" ", []string{m.groupCounts(g)}, width, dimStyle))
+		}
 		var ok []string
 		for _, it := range g.items {
 			if it.Status == plan.StatusOK {
@@ -501,11 +526,20 @@ func (m *Model) refreshPlanView() {
 			}
 			add(line)
 		}
-		if len(ok) > 0 {
+		if len(ok) > 0 && boxes {
 			add(wrapped(dimStyle.Render("  ok: "), ok, width, dimStyle))
+		} else if len(ok) > 0 {
+			title, _, _ := strings.Cut(g.title, " (")
+			summaries = append(summaries, dimStyle.Render(fmt.Sprintf("%s: %d ok", title, len(ok))))
+			if m.showOK {
+				summaries = append(summaries, wrapped("  ", ok, width, dimStyle))
+			}
 		}
-		add("")
+		if hasWork {
+			add("")
+		}
 	}
+	lines = append(lines, summaries...)
 	m.view.SetContent(strings.TrimRight(strings.Join(lines, "\n"), "\n"))
 }
 
