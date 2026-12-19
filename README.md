@@ -25,9 +25,23 @@ curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh |
 `bootstrap.sh` installs `git` and `go` if they are missing, uses the checkout
 it lives in (or clones into `${CDOTS_DIR:-~/cdots}`), builds `./cdots` inside
 that checkout (fetching the Go toolchain `go.mod` asks for when the distro's
-is older) and runs `./cdots apply`. Arguments are passed on:
-`sh bootstrap.sh --dry-run` makes cdots only print the plan, but bootstrap
-itself still installs missing `git`/`go`, clones and builds first.
+is older) and then opens the [TUI](#tui). A host with no host file yet starts on
+Profiles, so you pick its roles first. When piped (`curl ... | sh`), stdin is
+the script, so the TUI reads the keyboard from `/dev/tty`.
+
+Without a terminal (`/dev/tty` cannot be opened, or stdout is not a terminal)
+or with `--yes`, it runs `./cdots apply` instead, as for scripts and headless
+machines. Any other arguments also run `./cdots apply`, passed on (piped:
+after `sh -s --`):
+
+```sh
+sh cdots/bootstrap.sh --yes                     # no TUI: plain cdots apply
+curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh | sh -s -- --yes
+curl -fsSL https://raw.githubusercontent.com/Codenburg/cdots/main/bootstrap.sh | sh -s -- --dry-run
+```
+
+`--dry-run` makes cdots only print the plan, but bootstrap itself still
+installs missing `git`/`go`, clones and builds first.
 On CachyOS, the first bootstrap (when `git`/`go` are missing) and any apply
 that installs something run a full `pacman -Syu` system upgrade (see
 [What `cdots apply` does](#what-cdots-apply-does)).
@@ -76,7 +90,8 @@ layer over the same config, plan and apply code:
   host file, roles, and a quick check: config loads, dotfiles linked, stale
   links), the display size and the menu. Benchmarks is a placeholder
   ("soon").
-- **Profiles**: tick the roles (`space`); the right side previews what the
+- **Profiles** (where the TUI starts when the host has no host file yet):
+  tick the roles (`space`); the right side previews what the
   machine gets, base plus the ticked roles (packages, AUR, Flatpaks, scripts,
   dotfiles). `enter` writes `roles = [...]` to
   `config/hosts/<hostname>.toml` (created if missing; an existing file keeps

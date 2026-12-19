@@ -14,6 +14,7 @@ import (
 // fakeEnv records the calls the model makes to the rest of cdots.
 type fakeEnv struct {
 	roles      []string // roles Detect reports
+	noHostFile bool     // Detect reports no host file
 	detects    int
 	previews   [][]string
 	saves      [][]string
@@ -35,6 +36,9 @@ func (f *fakeEnv) env() Env {
 		Roles:   []string{"desktop", "develop", "server"},
 		Detect: func() System {
 			f.detects++
+			if f.noHostFile {
+				return System{Host: "box", Roles: f.roles}
+			}
 			return System{Host: "box", HostFile: "config/hosts/box.toml", Roles: f.roles}
 		},
 		Preview: func(roles []string) (Preview, error) {
@@ -93,6 +97,32 @@ func runPlanCmd(t *testing.T, cmd tea.Cmd) planMsg {
 		t.Fatalf("cmd returned %T, want planMsg", raw)
 	}
 	return msg
+}
+
+// With a host file the TUI starts on the main screen; without one it starts
+// on Profiles with nothing ticked, and esc goes to the main screen with the
+// cursor on Profiles.
+func TestStartScreen(t *testing.T) {
+	m := New((&fakeEnv{roles: []string{"develop"}}).env())
+	if m.screen != screenMain || m.menu != menuApply {
+		t.Fatalf("with host file: screen = %d menu = %d, want main and %d", m.screen, m.menu, menuApply)
+	}
+
+	f := &fakeEnv{noHostFile: true}
+	m = New(f.env())
+	if m.screen != screenProfiles {
+		t.Fatalf("no host file: screen = %d, want profiles", m.screen)
+	}
+	if got := m.chosen(); len(got) != 0 {
+		t.Fatalf("no host file: chosen = %v, want none", got)
+	}
+	if !reflect.DeepEqual(f.previews, [][]string{{}}) {
+		t.Fatalf("previews = %v, want one preview of no roles", f.previews)
+	}
+	m, _ = send(t, m, keyEsc)
+	if m.screen != screenMain || m.menu != menuProfiles {
+		t.Fatalf("esc: screen = %d menu = %d, want main and %d", m.screen, m.menu, menuProfiles)
+	}
 }
 
 // S4: the menu skips disabled items, stops at the ends and opens screens.

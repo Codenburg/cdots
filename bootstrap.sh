@@ -1,15 +1,28 @@
 #!/bin/sh
 # Fresh machine: install git and go if missing, get the cdots repo, build
-# cdots and run `cdots apply` with the given arguments.
+# cdots, then open the cdots TUI or run `cdots apply`.
 #
-#   sh bootstrap.sh              # set up this machine
+#   sh bootstrap.sh              # set up this machine in the TUI
+#   sh bootstrap.sh --yes        # no TUI: run `cdots apply`
 #   sh bootstrap.sh --dry-run    # print the plan (bootstrap itself still
 #                                # installs missing git/go, clones and builds)
 #   curl -fsSL <url>/bootstrap.sh | sh -s -- --dry-run   # piped: pass args after -s --
 #
+# With no arguments and a terminal (/dev/tty opens and stdout is a terminal)
+# it opens the TUI, reading keys from /dev/tty since a piped script's stdin
+# is the pipe. Otherwise, or with --yes, it runs `cdots apply` with the
+# remaining arguments.
+#
 # Missing git/go are installed with a metadata refresh first (pacman -Syu,
 # dnf --refresh, apt-get update), only when something is missing.
 set -eu
+
+# Drop --yes from the arguments; the rest go to `cdots apply`.
+yes=""
+for arg; do
+  shift
+  if [ "$arg" = --yes ]; then yes=1; else set -- "$@" "$arg"; fi
+done
 
 . /etc/os-release
 case "${ID:-}" in
@@ -62,4 +75,7 @@ fi
 cd "$repo"
 # GOTOOLCHAIN=auto: an older distro go (Fedora pins local) fetches the go.mod toolchain.
 CGO_ENABLED=0 GOTOOLCHAIN=auto go build -o cdots .
+if [ -z "$yes" ] && [ "$#" -eq 0 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+  exec ./cdots </dev/tty
+fi
 exec ./cdots apply "$@"

@@ -150,9 +150,15 @@ type Model struct {
 	displayCursor int         // display: index into display.Sizes
 }
 
-// New returns the main screen with the detected system.
+// New returns the main screen with the detected system, or Profiles when
+// the host has no host file yet, so its roles are picked first.
 func New(env Env) Model {
-	return Model{env: env, sys: env.Detect(), view: viewport.New(), width: 100, height: 40}
+	m := Model{env: env, sys: env.Detect(), view: viewport.New(), width: 100, height: 40}
+	if m.sys.HostFile == "" {
+		m.menu = menuProfiles
+		m = m.openProfiles()
+	}
+	return m
 }
 
 // Init implements tea.Model.

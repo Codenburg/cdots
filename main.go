@@ -30,6 +30,7 @@ Usage:
         (pick the roles saved in the host file), Apply setup (the plan,
         then cdots apply in the normal terminal) and Display (the terminal
         font size and padding for this screen, saved in the host file).
+        A host with no host file yet starts on Profiles.
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.
