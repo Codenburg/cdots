@@ -332,7 +332,7 @@ func TestProfilesPlan(t *testing.T) {
 	if strings.Contains(content, "[x]") {
 		t.Errorf("plan has checkboxes:\n%s", content)
 	}
-	if head := ansi.Strip(m.planHeader()); !strings.Contains(head, "34 to do, 1 ok") || !strings.Contains(head, "[ enter: Save and start installation ]") {
+	if head := ansi.Strip(m.profilesHeader(false)); !strings.Contains(head, "34 to do, 1 ok") || !strings.Contains(head, "[ enter: Save and start installation ]") {
 		t.Errorf("header:\n%s", head)
 	}
 	if m.view.TotalLineCount() <= m.view.Height() {
@@ -344,6 +344,43 @@ func TestProfilesPlan(t *testing.T) {
 	}
 	if lipgloss.Height(ansi.Strip(m.View().Content)) > 24 {
 		t.Fatal("view taller than the terminal")
+	}
+}
+
+// S3: on a short terminal the header shrinks so the plan still shows and
+// scrolls from its top to its last item.
+func TestProfilesPlanShortTerminal(t *testing.T) {
+	f := &fakeEnv{}
+	for i := range 30 {
+		f.plan.Items = append(f.plan.Items, plan.Item{Kind: "script", Name: fmt.Sprintf("s%02d", i), Status: plan.StatusInstall})
+	}
+	m := openedProfiles(t, f)
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: 80, Height: 14})
+	for range 20 {
+		m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "s29") {
+		t.Fatalf("pgdown to the end: s29 not shown:\n%s", view)
+	}
+	for range 20 {
+		m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Scripts") {
+		t.Fatalf("pgup to the top: Scripts not shown:\n%s", view)
+	}
+}
+
+// Skips ticked on Review installation are not counted on Profiles.
+func TestProfilesIgnoresReviewSkips(t *testing.T) {
+	f := skipEnv()
+	m := loadedApply(t, f)
+	m, _ = send(t, m, keySpace) // skip git
+	m, _ = send(t, m, keyEsc)
+	m, cmd := send(t, m, keyP)
+	m = deliver(t, m, cmd)
+	content := ansi.Strip(m.view.GetContent())
+	if !strings.Contains(content, "Packages (pacman) (1 to do, 2 total)") || strings.Contains(content, "skipped") {
+		t.Fatalf("Profiles plan counts Review's skips:\n%s", content)
 	}
 }
 
@@ -377,7 +414,7 @@ func TestProfilesSaveNothingToInstall(t *testing.T) {
 	f.plan.Items = []plan.Item{{Kind: "pacman", Name: "git", Status: plan.StatusOK}}
 	f.roles = nil
 	m := openedProfiles(t, f)
-	if head := ansi.Strip(m.planHeader()); !strings.Contains(head, "Nothing to install.") || !strings.Contains(head, "[ enter: Save ]") {
+	if head := ansi.Strip(m.profilesHeader(false)); !strings.Contains(head, "Nothing to install.") || !strings.Contains(head, "[ enter: Save ]") {
 		t.Fatalf("header:\n%s", head)
 	}
 	m, cmd := send(t, m, keyEnter)
@@ -422,8 +459,8 @@ func TestProfilesPreviewErrorBlocksSave(t *testing.T) {
 
 	g := &fakeEnv{probeErr: errors.New("pacman -T: exit status 2")}
 	m = openedProfiles(t, g)
-	if !strings.Contains(ansi.Strip(m.planHeader()), "✗ pacman -T: exit status 2") {
-		t.Fatalf("header:\n%s", ansi.Strip(m.planHeader()))
+	if !strings.Contains(ansi.Strip(m.profilesHeader(false)), "✗ pacman -T: exit status 2") {
+		t.Fatalf("header:\n%s", ansi.Strip(m.profilesHeader(false)))
 	}
 	if _, c := send(t, m, keyEnter); c != nil || g.saves != nil {
 		t.Fatalf("enter after a failed probe: cmd nil = %v saves = %v", c == nil, g.saves)
@@ -438,8 +475,8 @@ func TestProfilesPreviewErrorBlocksSave(t *testing.T) {
 
 	h := &fakeEnv{loadErr: errors.New("config/base.toml: bad")}
 	m = openedProfiles(t, h)
-	if !strings.Contains(ansi.Strip(m.planHeader()), "✗ config/base.toml: bad") || m.plan != nil {
-		t.Fatalf("load error: plan = %v header:\n%s", m.plan, ansi.Strip(m.planHeader()))
+	if !strings.Contains(ansi.Strip(m.profilesHeader(false)), "✗ config/base.toml: bad") || m.plan != nil {
+		t.Fatalf("load error: plan = %v header:\n%s", m.plan, ansi.Strip(m.profilesHeader(false)))
 	}
 }
 

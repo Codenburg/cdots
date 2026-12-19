@@ -332,8 +332,9 @@ func (m Model) menuView(width int) string {
 }
 
 // profilesHeader is the role list (the draft), what it adds up to and the
-// plan's summary with the Enter action.
-func (m Model) profilesHeader() string {
+// plan's summary with the Enter action. Compact leaves out the description,
+// the blank lines and the "This machine gets" line, for short terminals.
+func (m Model) profilesHeader(compact bool) string {
 	width := m.innerWidth()
 	var list []string
 	for i, r := range m.env.Roles {
@@ -357,6 +358,9 @@ func (m Model) profilesHeader() string {
 		wrapped("", []string{"Pick the roles of this machine; base always applies. Unticked roles lose their dotfile links; their packages stay installed."}, width, dimStyle) + "\n\n" +
 		strings.Join(list, "\n") + "\n\n" +
 		wrapped(titleStyle.Render("This machine gets")+" ", []string{strings.Join(append([]string{"base"}, m.chosen()...), " + ")}, width, textStyle) + "\n"
+	if compact {
+		head = titleStyle.Render("Profiles") + "\n" + strings.Join(list, "\n") + "\n"
+	}
 	switch {
 	case m.loadErr != nil:
 		return head + wrapped("✗ ", []string{m.loadErr.Error()}, width, boldStyle)
@@ -377,21 +381,30 @@ func (m Model) profilesHeader() string {
 	return strings.TrimRight(head, "\n")
 }
 
-// planHeader is what sits above the plan on Profiles and Review installation.
-func (m Model) planHeader() string {
+// minPlanLines is the plan height below which Profiles compacts its header.
+const minPlanLines = 4
+
+// planHeader is what sits above the plan on Profiles and Review
+// installation, with the gap under it, and the plan's height in avail
+// lines. Profiles compacts its header when the plan would get too little.
+func (m Model) planHeader(avail int) (header string, height int) {
+	header = m.applyHeader() + "\n\n"
 	if m.screen == screenProfiles {
-		return m.profilesHeader()
+		header = m.profilesHeader(false) + "\n\n"
+		if avail-lipgloss.Height(header) < minPlanLines {
+			header = m.profilesHeader(true) + "\n"
+		}
 	}
-	return m.applyHeader()
+	return header, max(avail-lipgloss.Height(header), 1) // as before: one line spare
 }
 
 // viewPlan is the screen's header above its plan, which scrolls.
 func (m Model) viewPlan(avail int) string {
-	header := m.planHeader()
+	header, height := m.planHeader(avail)
 	v := m.view
 	v.SetWidth(m.innerWidth())
-	v.SetHeight(max(avail-lipgloss.Height(header)-2, 1))
-	return header + "\n\n" + v.View()
+	v.SetHeight(height)
+	return header + v.View()
 }
 
 func (m Model) applyHeader() string {
@@ -423,7 +436,8 @@ func (m Model) applyHeader() string {
 func (m *Model) refreshPlanView() {
 	width := m.innerWidth()
 	m.view.SetWidth(width)
-	m.view.SetHeight(max(m.innerHeight()-lipgloss.Height(m.footer())-lipgloss.Height(m.planHeader())-2, 1))
+	_, viewHeight := m.planHeader(max(m.innerHeight()-lipgloss.Height(m.footer()), 1))
+	m.view.SetHeight(viewHeight)
 	m.cursorLine = [2]int{} // no skippable row: the top
 	if m.plan == nil {
 		m.view.SetContent("")
@@ -500,7 +514,7 @@ func (m *Model) refreshPlanView() {
 func (m Model) groupCounts(g group) string {
 	skipped := 0
 	for _, it := range g.items {
-		if canSkip(it) && m.skips[it.Name] {
+		if m.screen == screenApply && canSkip(it) && m.skips[it.Name] { // only Review installation skips
 			skipped++
 		}
 	}

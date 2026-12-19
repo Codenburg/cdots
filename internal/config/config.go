@@ -334,6 +334,49 @@ func (in *Inputs) merge(roles []string) (*Config, error) {
 	return cfg, nil
 }
 
+// ProbeConfig is what probe.Run needs so one probe covers every set of the
+// read roles: the items of base, each role whose file reads, the distro file
+// with those roles' tables, and the host file, deduplicated. Unlike Config it
+// validates nothing: a role that does not read and a script that does not
+// resolve are left out (Config reports them when picked), and host skips stay
+// in (probing them is harmless).
+func (in *Inputs) ProbeConfig() *Config {
+	names := make([]string, 0, len(in.roles))
+	for name := range in.roles {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	layers := []*layer{in.base}
+	var tables []*layer
+	for _, name := range names {
+		if r := in.roles[name]; r.l != nil && r.err == nil {
+			layers = append(layers, r.l)
+			if t := in.dist.tables[name]; t != nil {
+				tables = append(tables, t)
+			}
+		}
+	}
+	layers = append(append(layers, in.dist), tables...)
+	if in.hostLayer != nil {
+		layers = append(layers, in.hostLayer)
+	}
+	cfg := &Config{Distro: in.distro}
+	var scripts []string
+	for _, l := range layers {
+		cfg.Packages = append(cfg.Packages, l.Packages...)
+		cfg.Flatpaks = append(cfg.Flatpaks, l.Flatpaks...)
+		cfg.AUR = append(cfg.AUR, l.AUR...)
+		scripts = append(scripts, l.Scripts...)
+	}
+	cfg.Packages, cfg.Flatpaks, cfg.AUR = dedupe(cfg.Packages), dedupe(cfg.Flatpaks), dedupe(cfg.AUR)
+	for _, name := range dedupe(scripts) {
+		if sc := in.scripts[name]; sc.err == nil && sc.path != "" {
+			cfg.Scripts = append(cfg.Scripts, Script{Name: name, Path: sc.path})
+		}
+	}
+	return cfg
+}
+
 func roleFile(dir, role string) string {
 	return filepath.Join(dir, "config", "roles", role+".toml")
 }

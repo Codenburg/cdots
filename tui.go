@@ -109,11 +109,7 @@ func probeInstalled(dir, distro, host string, roles []string, warn io.Writer) (*
 	if err != nil {
 		return nil, err
 	}
-	all, err := in.Config(roles)
-	if err != nil {
-		return nil, err
-	}
-	return probe.Run(all, warn)
+	return probe.Run(in.ProbeConfig(), warn)
 }
 
 // profileSnapshot is what Profiles reads when it opens, so each toggle
@@ -215,7 +211,10 @@ func writeDisplay(dir string) (active bool, err error) {
 	}
 	// Linked as plan.Build's ok: a symlink to the repo file, or the file itself.
 	st := dotfiles.Inspect(home, links[i:i+1])[display.Importer]
-	if st.Err != nil || (st.Dest != links[i].Source && !st.Same) {
+	if st.Err != nil {
+		return false, st.Err
+	}
+	if st.Dest != links[i].Source && !st.Same {
 		return false, nil
 	}
 	size, _ := display.Effective(cfg.Display, display.Monitors("/sys"))
