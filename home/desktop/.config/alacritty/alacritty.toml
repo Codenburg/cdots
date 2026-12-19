@@ -12,6 +12,7 @@ WINIT_X11_SCALE_FACTOR = "1.0"
 
 [window]
 dimensions = { columns = 100, lines = 30 }
+startup_mode = "Maximized"
 dynamic_padding = true
 decorations = "Full"
 opacity = 0.8
