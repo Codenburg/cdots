@@ -188,6 +188,8 @@ config/cachyos.toml            per distro: names/sources that differ,
 config/fedora.toml               top level for base, [<role>] tables per role
 config/mint.toml
 config/hosts/<hostname>.toml   per host, optional: picks the roles
+config/installed/<hostname>.json  what an apply from before the install record
+                               installed there (see What cdots apply does)
 scripts/<name>[.<distro>].sh   software that doesn't come from a repo
 home/base/                     dotfiles for every machine, mirrors $HOME
 home/<role>/                   dotfiles for one role, mirrors $HOME
@@ -262,7 +264,7 @@ Rules:
 
 For a script named `brave`, cdots uses `scripts/brave.<distro>.sh` if it
 exists, else `scripts/brave.sh`. The file is sourced by bash and defines two
-functions:
+functions, plus `paths` when `install` creates files outside packages:
 
 ```bash
 # scripts/brave.fedora.sh
@@ -275,12 +277,19 @@ install() {                      # runs only when missing
     --from-repofile=https://brave-browser-rpm-release.s3.brave.com/brave-browser.repo
   sudo dnf install -y brave-browser
 }
+paths() {                        # optional: what install creates
+  echo /etc/yum.repos.d/brave-browser.repo
+}
 ```
 
 - `installed` has no side effects (no network, no sudo, no writes); it also
   runs in `--dry-run`.
 - `install` is non-interactive and never edits shell rc files. PATH and
   shell setup live in the dotfiles (`home/base/.config/fish/`, `home/develop/.config/fish/conf.d/`).
+- `paths` prints one absolute path per line, with no side effects; globs are
+  fine, and paths that don't exist are ignored. cdots calls it before and
+  after `install` and records only the paths that are new. Leave out packages
+  (cdots sees those itself) and anything that holds the user's data.
 
 ## Dotfiles
 
@@ -307,7 +316,9 @@ deleted from the repo is not found this way; remove it by hand.
 main file override what it imports). Wherever that `alacritty.toml` is
 linked (hosts with the desktop role that don't skip it), apply writes that
 `local.toml` (a real file, not a link) with the size's font and padding,
-and only when its content differs, so a second apply changes nothing. The
+and only when its content differs, so a second apply changes nothing. A
+`local.toml` that was there before cdots first writes it is kept in the
+backup dir. The
 size is the host file's `display`; when unset, the one suggested from the
 monitor's EDID (as on the Display screen), else Medium; the TUI's System box
 then shows e.g. `not set · small (suggested)`. Hosts that don't link
@@ -345,6 +356,27 @@ then shows e.g. `not set · small (suggested)`. Hosts that don't link
   `~/.config/alacritty/local.toml` is written in place (temp file, then
   rename) for the display size (see [Display](#display)) when it is missing
   or differs.
+- Keeps a record of what it installed and what was already there, in
+  `${XDG_STATE_HOME:-~/.local/state}/cdots/installed.json`:
+  - Whether an item was there before cdots is decided the first time apply
+    sees it and never changes, even if cdots reinstalls it later.
+  - For what cdots installs it also keeps the packages that came with it, the
+    paths a script created, the login shell a script replaced and the backup
+    with the original of a link or `local.toml`. A new package that came only
+    with the system upgrade is not recorded.
+  - Each step's items are saved before it runs; the ones a failed step did
+    not install are dropped again. Display in the TUI records `local.toml`
+    the same way; `--dry-run` writes nothing.
+  - If the record cannot be read or written, apply stops before installing.
+    A step whose items cannot be recorded does not run and counts as failed;
+    so does one that ran but whose result could not be recorded.
+  - When `bootstrap.sh` installs `git`/`go`, it leaves the new package names in
+    `cdots/bootstrap-packages` in the same dir; the next apply moves them to
+    the record.
+  - On a host where cdots was applied before it kept a record, the record
+    starts from `config/installed/<hostname>.json` (full, then short
+    hostname), only while the backup dir of the apply it names in `applied`
+    exists: a reinstalled machine ignores it.
 - Re-running only does what is missing; when nothing is missing, no package
   manager runs and nothing is upgraded.
 

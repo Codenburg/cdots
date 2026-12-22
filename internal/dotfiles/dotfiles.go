@@ -266,6 +266,30 @@ func BackupDir(stateHome string, now time.Time) string {
 	return filepath.Join(stateHome, "cdots", "backup", now.Format("20060102-150405"))
 }
 
+// WriteFile replaces the file at path atomically: it creates the parent dir,
+// writes a temp file next to it (0644) and renames it over path.
+func WriteFile(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after the rename
+	if _, err := tmp.WriteString(content); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
 // Run, for an Unlink op, removes the symlink at the target and nothing else,
 // and only while it still points into Source (a missing target is done).
 // Otherwise it creates the target's parent dirs, moves an existing target into the

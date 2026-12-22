@@ -194,7 +194,7 @@ func (s *profileSnapshot) plan(roles []string, installed *plan.Facts) (plan.Plan
 }
 
 // writeDisplay writes Alacritty's local.toml for the host file's display
-// size, as apply would, when alacritty.toml is linked from this checkout;
+// size, as apply would (recorded too), when alacritty.toml is linked from this checkout;
 // active is false (nothing written) when it is not.
 func writeDisplay(dir string) (active bool, err error) {
 	cfg, _, err := loadConfig(dir, "")
@@ -222,8 +222,12 @@ func writeDisplay(dir string) (active bool, err error) {
 		return false, nil
 	}
 	size, _ := display.Effective(cfg.Display, display.Monitors("/sys"))
+	rec, err := newRecorder(cfg, home)
+	if err != nil {
+		return false, err
+	}
 	f := apply.File{Home: home, Rel: display.Target, Content: generatedFiles(size)["~/"+display.Target]}
-	return true, f.Run(io.Discard)
+	return true, rec.WriteFile(f, io.Discard)
 }
 
 // detect reads what the main screen shows. The quick check loads the config

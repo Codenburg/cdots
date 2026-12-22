@@ -21,7 +21,9 @@
 # remaining arguments.
 #
 # Missing git/go are installed with a metadata refresh first (pacman -Syu,
-# dnf --refresh, apt-get update), only when something is missing.
+# dnf --refresh, apt-get update), only when something is missing. The names of
+# the packages that brings go to cdots/bootstrap-packages in the state dir
+# (${XDG_STATE_HOME:-~/.local/state}); `cdots apply` moves them to its record.
 set -eu
 
 # Drop --yes and --dir DIR from the arguments; the rest go to `cdots apply`.
@@ -65,8 +67,16 @@ if ! command -v go >/dev/null 2>&1; then
     linuxmint) missing="${missing:+$missing }golang-go" ;;
   esac
 fi
+list_packages() {
+  case "$ID" in
+    cachyos) pacman -Qq ;;
+    fedora) rpm -qa --qf '%{NAME}\n' ;;
+    linuxmint) dpkg-query -W -f '${Package}\t${db:Status-Status}\n' | awk '$2 == "installed" { print $1 }' ;;
+  esac | sort -u
+}
 if [ -n "$missing" ]; then
   echo "bootstrap: installing $missing"
+  before=$(list_packages)
   # shellcheck disable=SC2086 # $missing is a word list
   case "$ID" in
     cachyos) sudo pacman -Syu --needed --noconfirm $missing ;;
@@ -76,6 +86,14 @@ if [ -n "$missing" ]; then
       sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
       ;;
   esac
+  # The new package names, for the install record cdots apply keeps.
+  case "${XDG_STATE_HOME:-}" in /*) state=$XDG_STATE_HOME ;; *) state=$HOME/.local/state ;; esac
+  mkdir -p "$state/cdots"
+  # Listing the old names twice leaves only the new ones unique. Without the
+  # old names every package would look new.
+  if [ -n "$before" ]; then
+    { printf '%s\n' "$before" "$before"; list_packages; } | sort | uniq -u >>"$state/cdots/bootstrap-packages"
+  fi
 fi
 
 is_checkout() { [ -f "$1/config/base.toml" ]; }

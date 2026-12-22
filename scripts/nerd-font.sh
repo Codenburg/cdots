@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by cdots: installed() exits 0 iff present (no network, sudo or
-# writes); install() installs non-interactively and never edits shell rc files.
+# writes); install() installs non-interactively and never edits shell rc files;
+# paths() prints what install() creates.
 #
 # JetBrains Mono Nerd Font from the latest nerd-fonts release, per user.
 
@@ -17,4 +18,8 @@ install() {
   mkdir -p "$dest"
   tar -xJf "$nerd_font_tmp/JetBrainsMono.tar.xz" -C "$dest"
   fc-cache -f
+}
+
+paths() {
+  echo "$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
 }

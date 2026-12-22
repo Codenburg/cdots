@@ -19,6 +19,7 @@ import (
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/probe"
+	"github.com/Codenburg/cdots/internal/record"
 	"github.com/Codenburg/cdots/internal/system"
 )
 
@@ -46,6 +47,8 @@ Usage:
         file) is symlinked to the same path under $HOME;
         whatever is already there first moves to
         ${XDG_STATE_HOME:-~/.local/state}/cdots/backup/<time>/.
+        What it installs, and what was already there, is recorded in
+        ${XDG_STATE_HOME:-~/.local/state}/cdots/installed.json.
         Symlinks left at the paths of files of roles the host no longer
         picks (pointing into the repo's home/) are removed.
         Where ~/.config/alacritty/alacritty.toml is linked,
@@ -176,23 +179,30 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 		return errors.New("apply: nothing was probed on this machine; refusing to install")
 	}
 
+	rec, err := newRecorder(cfg, home)
+	if err != nil {
+		return fmt.Errorf("apply: %w", err)
+	}
 	steps, err := apply.Steps(p, cfg.Scripts, apply.Dotfiles{
 		RepoHome: filepath.Join(cfg.Dir, "home"),
 		Links:    links,
 		Home:     home,
-		Backup:   dotfiles.BackupDir(dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME")), time.Now()),
+		Backup:   rec.Backup,
 		States:   facts.Links,
 		Files:    files,
 	})
 	if err != nil {
 		return err
 	}
+	if err := rec.Start(p.Items); err != nil {
+		return fmt.Errorf("apply: %w", err)
+	}
 	if len(steps) == 0 {
 		fmt.Fprintln(stdout, "nothing to do")
 		return nil
 	}
 	fmt.Fprintln(stdout)
-	failed := apply.Run(steps, os.Stdin, stdout, stderr)
+	failed := apply.Run(steps, rec, os.Stdin, stdout, stderr)
 	if len(failed) > 0 {
 		// A retried batch lists each failed name, so this can exceed len(steps).
 		fmt.Fprintf(stderr, "\nfailed (%d):\n", len(failed))
@@ -203,6 +213,29 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
 	return nil
+}
+
+// newRecorder loads the install record of this machine and returns the
+// recorder of a run started now, with its backup dir. cfg must be for the
+// detected distro.
+func newRecorder(cfg *config.Config, home string) (*apply.Recorder, error) {
+	state := dotfiles.StateHome(home, os.Getenv("XDG_STATE_HOME"))
+	rec, err := record.Load(state, cfg.Dir, cfg.Host)
+	if err != nil {
+		return nil, err
+	}
+	return &apply.Recorder{
+		Record:     rec,
+		StateHome:  state,
+		Backup:     dotfiles.BackupDir(state, time.Now()),
+		Installed:  func() ([]string, error) { return probe.Installed(cfg.Distro) },
+		Explicit:   func() ([]string, error) { return probe.Explicit(cfg.Distro) },
+		Dependents: func(name string) ([]string, error) { return probe.Dependents(cfg.Distro, name) },
+		Probe:      func(items []plan.Item) (*plan.Facts, error) { return probe.Items(cfg, items) },
+		Runtimes:   probe.Runtimes,
+		Paths:      func(script string) ([]string, error) { return probe.ScriptPaths(cfg, script) },
+		Shell:      probe.Shell,
+	}, nil
 }
 
 // prepared is what cdots apply needs once the machine has been probed.

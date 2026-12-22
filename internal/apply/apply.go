@@ -21,9 +21,11 @@ import (
 // Link, when set, links a dotfile in-process instead, and File writes a
 // generated file in-process. Retry, when set, holds
 // one step per name of a batch install: they run only when the batch's last
-// command (the install itself) fails.
+// command (the install itself) fails. Items are the plan items the step
+// installs, links or writes; an unlink and a plain -Syu have none.
 type Step struct {
 	Name     string
+	Items    []plan.Item
 	Commands [][]string
 	Check    []string
 	Link     *dotfiles.Op
@@ -36,32 +38,25 @@ type File struct {
 	Home    string
 	Rel     string // slash-separated, relative to Home
 	Content string
+	Backup  string // backup dir that gets the existing target first; empty to just replace it
 }
 
-// Run writes the file: it creates the parent dir, writes a temp file next to
-// the target (0644) and renames it over the target.
+// Run writes the file (see dotfiles.WriteFile), after keeping the one at the
+// target in Backup, when set.
 func (f File) Run(w io.Writer) error {
 	fmt.Fprintf(w, "==> write ~/%s\n", f.Rel)
 	target := filepath.Join(f.Home, filepath.FromSlash(f.Rel))
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return err
+	if f.Backup != "" {
+		backup := filepath.Join(f.Backup, filepath.FromSlash(f.Rel))
+		if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+			return fmt.Errorf("create backup dir: %w", err)
+		}
+		// A hard link keeps the original while the target is never missing.
+		if err := os.Link(target, backup); err != nil {
+			return fmt.Errorf("back up %s (left untouched): %w", target, err)
+		}
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+"-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) // no-op after the rename
-	if _, err := tmp.WriteString(f.Content); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), target)
+	return dotfiles.WriteFile(target, f.Content)
 }
 
 // Dotfiles is what link steps need: the repo's home dir, the repo files, $HOME, this run's
@@ -112,6 +107,9 @@ func installCommand(kind string, names []string, retry bool) []string {
 // with no names is the plain -Syu that precedes AUR installs.
 func batchStep(kind string, names []string) Step {
 	s := Step{Name: kind + " " + strings.Join(names, " "), Commands: [][]string{installCommand(kind, names, false)}}
+	for _, n := range names {
+		s.Items = append(s.Items, plan.Item{Kind: kind, Name: n, Status: plan.StatusInstall})
+	}
 	if kind == "pacman" && len(names) == 0 {
 		s.Name = "pacman -Syu"
 	}
@@ -119,8 +117,8 @@ func batchStep(kind string, names []string) Step {
 		s.Commands = append([][]string{{"sudo", "apt-get", "update"}}, s.Commands...)
 	}
 	if len(names) > 1 {
-		for _, n := range names {
-			s.Retry = append(s.Retry, Step{Name: kind + " " + n, Commands: [][]string{installCommand(kind, []string{n}, true)}})
+		for i, n := range names {
+			s.Retry = append(s.Retry, Step{Name: kind + " " + n, Items: s.Items[i : i+1], Commands: [][]string{installCommand(kind, []string{n}, true)}})
 		}
 	}
 	return s
@@ -162,7 +160,7 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 			}
 			names[it.Kind] = append(names[it.Kind], it.Name)
 		case "remote":
-			steps = append(steps, Step{Name: "remote " + it.Name, Commands: [][]string{
+			steps = append(steps, Step{Name: "remote " + it.Name, Items: []plan.Item{it}, Commands: [][]string{
 				{"flatpak", "remote-add", "--user", "--if-not-exists", "flathub", "https://dl.flathub.org/repo/flathub.flatpakrepo"},
 			}})
 		case "script":
@@ -173,6 +171,7 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 			// install runs outside any conditional so errexit and pipefail apply.
 			steps = append(steps, Step{
 				Name:     "script " + it.Name,
+				Items:    []plan.Item{it},
 				Commands: [][]string{{"bash", "-euo", "pipefail", "-c", `source "$0"; install`, path}},
 				Check:    []string{"bash", "-euo", "pipefail", "-c", `source "$0"; installed`, path},
 			})
@@ -190,14 +189,14 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 			if it.Status == plan.StatusReplace {
 				op.Backup = dots.Backup
 			}
-			steps = append(steps, Step{Name: it.Status + " " + it.Name, Link: op})
+			steps = append(steps, Step{Name: it.Status + " " + it.Name, Items: []plan.Item{it}, Link: op})
 		case "file":
 			content, ok := dots.Files[it.Name]
 			if !ok {
 				return nil, fmt.Errorf("file %q: no content to write", it.Name)
 			}
 			f := &File{Home: dots.Home, Rel: strings.TrimPrefix(it.Name, "~/"), Content: content}
-			steps = append(steps, Step{Name: it.Status + " " + it.Name, File: f})
+			steps = append(steps, Step{Name: it.Status + " " + it.Name, Items: []plan.Item{it}, File: f})
 		default:
 			return nil, fmt.Errorf("unknown item kind %q for %q", it.Kind, it.Name)
 		}
@@ -214,13 +213,16 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 // the names of the failed steps (for a retried batch, of the failed names).
 // Before the first step that uses sudo, it runs `sudo -v` once; if that fails,
 // every sudo step is skipped (and not retried) while the others still run.
-func Run(steps []Step, stdin io.Reader, stdout, stderr io.Writer) []string {
+// rec records what each executed step installed.
+func Run(steps []Step, rec *Recorder, stdin io.Reader, stdout, stderr io.Writer) []string {
 	r := &runner{
 		auth: func() error {
 			_, err := runStep(Step{Commands: [][]string{{"sudo", "-v"}}}, stdin, stdout, stderr)
 			return err
 		},
-		step:   func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) },
+		step: func(s Step) (bool, error) {
+			return rec.step(s, func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) })
+		},
 		stderr: stderr,
 	}
 	return r.run(steps)

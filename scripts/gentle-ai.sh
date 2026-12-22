@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by cdots: installed() exits 0 iff present (no network, sudo or
-# writes); install() installs non-interactively and never edits shell rc files.
+# writes); install() installs non-interactively and never edits shell rc files;
+# paths() prints what install() creates.
 #
 # Gentle AI standalone CLI: the official installer's stable release binary into
 # ~/.local/bin. It never opens the TUI. It appends a PATH line to the shell's
@@ -15,4 +16,8 @@ install() {
   export PATH="$HOME/.local/bin:$PATH"
   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-ai/main/scripts/install.sh |
     bash -s -- --method binary --channel stable --dir "$HOME/.local/bin"
+}
+
+paths() {
+  echo "$HOME/.local/bin/gentle-ai"
 }

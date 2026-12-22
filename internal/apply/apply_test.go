@@ -46,6 +46,47 @@ func scriptStep(name, path string) apply.Step {
 	}
 }
 
+// withoutItems drops the steps' Items, which TestSteps_Items covers.
+func withoutItems(steps []apply.Step) []apply.Step {
+	for i := range steps {
+		steps[i].Items = nil
+		withoutItems(steps[i].Retry)
+	}
+	return steps
+}
+
+// Each step names the plan items it installs, links or writes; retries their
+// own one, a plain -Syu and an unlink none.
+func TestSteps_Items(t *testing.T) {
+	flashrom, flatpak := item("pacman", "flashrom", true), item("pacman", "flatpak", true)
+	etcher, remote, fnm := item("aur", "balena-etcher", true), item("remote", "flathub", true), item("script", "fnm", true)
+	link := plan.Item{Kind: "link", Name: "~/.config/fish/config.fish", Status: plan.StatusReplace, From: "/other"}
+	unlink := plan.Item{Kind: "link", Name: "~/.old", Status: plan.StatusUnlink}
+	file := plan.Item{Kind: "file", Name: "~/.x", Status: plan.StatusWrite}
+	d := dots
+	d.Files = map[string]string{"~/.x": "x"}
+	items := func(items ...plan.Item) (got [][]plan.Item) {
+		steps, err := apply.Steps(plan.Plan{Items: items}, scripts, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range steps {
+			got = append(got, s.Items)
+			for _, r := range s.Retry {
+				got = append(got, r.Items)
+			}
+		}
+		return got
+	}
+	want := [][]plan.Item{{flashrom, flatpak}, {flashrom}, {flatpak}, {etcher}, {remote}, {fnm}, nil, {link}, {file}}
+	if got := items(item("pacman", "git", false), flashrom, flatpak, etcher, remote, fnm, unlink, link, file); !reflect.DeepEqual(got, want) {
+		t.Errorf("items = %v\nwant %v", got, want)
+	}
+	if got, want := items(etcher), [][]plan.Item{nil, {etcher}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("items = %v\nwant %v", got, want)
+	}
+}
+
 func TestSteps(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -192,7 +233,7 @@ func TestSteps(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Steps() unexpected error: %v", err)
 			}
-			if !reflect.DeepEqual(got, tt.want) {
+			if got = withoutItems(got); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Steps() =\n%#v\nwant\n%#v", got, tt.want)
 			}
 		})
@@ -220,7 +261,7 @@ func TestSteps_Links(t *testing.T) {
 			Backup: "/home/u/.local/state/cdots/backup/20261209-150405",
 		}},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got = withoutItems(got); !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -236,7 +277,7 @@ func TestSteps_Unlink(t *testing.T) {
 	want := []apply.Step{{Name: "unlink ~/.config/old/gone.conf", Link: &dotfiles.Op{
 		Home: "/home/u", Rel: ".config/old/gone.conf", Source: "/repo/home", Unlink: true,
 	}}}
-	if !reflect.DeepEqual(got, want) {
+	if got = withoutItems(got); !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -262,7 +303,7 @@ func TestSteps_LinkInspectError(t *testing.T) {
 			Backup: "/home/u/.local/state/cdots/backup/20261209-150405", Err: inspectErr,
 		}},
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got = withoutItems(got); !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
 	}
 }
@@ -282,7 +323,7 @@ func TestSteps_File(t *testing.T) {
 	want := []apply.Step{{Name: "write ~/.config/alacritty/local.toml", File: &apply.File{
 		Home: "/home/u", Rel: ".config/alacritty/local.toml", Content: "[font]\nsize = 10.5\n",
 	}}}
-	if !reflect.DeepEqual(got, want) {
+	if got = withoutItems(got); !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps() =\n%#v\nwant\n%#v", got, want)
 	}
 

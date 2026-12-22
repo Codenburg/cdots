@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by cdots: installed() exits 0 iff present (no network, sudo or
-# writes); install() installs non-interactively and never edits shell rc files.
+# writes); install() installs non-interactively and never edits shell rc files;
+# paths() prints what install() creates.
 #
 # Gentle Shell from the official Linux installer bundle, self-contained in
 # ~/.gentle-shell (own Node and Pi). Its setup opens a browser wizard once.
@@ -21,3 +22,9 @@ install() (
     tar -xzf "$tmp/installer.tar.gz" -C "$tmp" &&
     sh "$tmp/gentle-shell-installer/install-gentle-shell.sh"
 )
+
+paths() {
+  # The rest of ~/.gentle-shell is the user's: agent, config, sessions.
+  printf '%s\n' "$HOME/.local/bin/gentle-shell" \
+    "$HOME"/.gentle-shell/{bin,current,versions,versions.history,runtime,npm,pnpm,tmp,path-entry.json}
+}
