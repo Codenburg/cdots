@@ -21,7 +21,8 @@ import (
 // Step is one unit of work. Its commands run in order and the step stops at
 // the first failing one. Check, when set, must succeed after the commands.
 // Link, when set, links a dotfile in-process instead, and File writes a
-// generated file in-process. Retry, when set, holds
+// generated file in-process; Do, when set, is any other in-process action
+// (cdots rollback's). Retry, when set, holds
 // one step per name of a batch install: they run only when the batch's last
 // command (the install itself) fails. Items are the plan items the step
 // installs, links or writes; an unlink and a plain -Syu have none.
@@ -33,6 +34,7 @@ type Step struct {
 	Link     *dotfiles.Op
 	Retry    []Step
 	File     *File
+	Do       func(w io.Writer) error
 }
 
 // File is a generated file to write at $HOME/Rel.
@@ -45,7 +47,7 @@ type File struct {
 // Run writes the file (see dotfiles.WriteFile).
 func (f File) Run(w io.Writer) error {
 	fmt.Fprintf(w, "==> write ~/%s\n", f.Rel)
-	return dotfiles.WriteFile(filepath.Join(f.Home, filepath.FromSlash(f.Rel)), f.Content)
+	return dotfiles.WriteFile(filepath.Join(f.Home, filepath.FromSlash(f.Rel)), f.Content, 0o644)
 }
 
 // keep keeps what is at the target in the backup dir too, and reports whether
@@ -223,13 +225,21 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 // every sudo step is skipped (and not retried) while the others still run.
 // rec records what each executed step installed.
 func Run(steps []Step, rec *Recorder, stdin io.Reader, stdout, stderr io.Writer) []string {
+	return RunEach(steps, rec.step, stdin, stdout, stderr)
+}
+
+// RunEach is Run with each around every executed step (batch and each retry
+// alike; a step skipped for sudo never reaches it) instead of the recorder.
+// each calls run with the step, or a changed one, and returns what it does;
+// retry asks for the original step's Retry steps.
+func RunEach(steps []Step, each func(s Step, run func(Step) (retry bool, err error)) (retry bool, err error), stdin io.Reader, stdout, stderr io.Writer) []string {
 	r := &runner{
 		auth: func() error {
 			_, err := runStep(Step{Commands: [][]string{{"sudo", "-v"}}}, stdin, stdout, stderr)
 			return err
 		},
 		step: func(s Step) (bool, error) {
-			return rec.step(s, func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) })
+			return each(s, func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) })
 		},
 		stderr: stderr,
 	}
@@ -300,6 +310,9 @@ func runStep(s Step, stdin io.Reader, stdout, stderr io.Writer) (retry bool, err
 	}
 	if s.File != nil {
 		return false, s.File.Run(stdout)
+	}
+	if s.Do != nil {
+		return false, s.Do(stdout)
 	}
 	for i, argv := range s.Commands {
 		fmt.Fprintf(stdout, "==> %s\n", shellJoin(argv))

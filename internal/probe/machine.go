@@ -127,15 +127,28 @@ func Items(cfg *config.Config, items []plan.Item) (*plan.Facts, error) {
 // ScriptPaths returns the absolute paths the optional paths() function of
 // cfg's script name prints: what its install() creates, there or not.
 func ScriptPaths(cfg *config.Config, name string) ([]string, error) {
+	paths, err := scriptList(cfg, name, "paths")
+	return slices.DeleteFunc(paths, func(p string) bool { return !filepath.IsAbs(p) }), err
+}
+
+// ScriptPackages returns the names the optional packages() function of cfg's
+// script name prints: what its install() asks the package manager for.
+func ScriptPackages(cfg *config.Config, name string) ([]string, error) {
+	return scriptList(cfg, name, "packages")
+}
+
+// scriptList returns the lines the script's function fn prints, none when it
+// has no such function.
+func scriptList(cfg *config.Config, name, fn string) ([]string, error) {
 	i := slices.IndexFunc(cfg.Scripts, func(s config.Script) bool { return s.Name == name })
 	if i < 0 {
 		return nil, fmt.Errorf("script %q: no resolved path", name)
 	}
-	out, err := exec.Command("bash", "-euo", "pipefail", "-c", `source "$0"; if declare -F paths >/dev/null; then paths; fi`, cfg.Scripts[i].Path).Output()
+	out, err := exec.Command("bash", "-euo", "pipefail", "-c", `source "$0"; if declare -F "$1" >/dev/null; then "$1"; fi`, cfg.Scripts[i].Path, fn).Output()
 	if err != nil {
-		return nil, cmdError(fmt.Sprintf("script %q: paths()", name), err)
+		return nil, cmdError(fmt.Sprintf("script %q: %s()", name, fn), err)
 	}
-	return slices.DeleteFunc(lines(string(out)), func(p string) bool { return !filepath.IsAbs(p) }), nil
+	return lines(string(out)), nil
 }
 
 // parseNames reads one name per line, each kept once.

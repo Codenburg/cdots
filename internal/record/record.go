@@ -34,7 +34,7 @@ type Entry struct {
 	Name     string   `json:"name"`               // as in the plan; "runtimes" for KindRuntimes
 	Had      bool     `json:"had,omitempty"`      // there before cdots: never touched
 	For      []string `json:"for,omitempty"`      // a package that came with these items instead of being one
-	Explicit bool     `json:"explicit,omitempty"` // such a package that its script installed explicitly
+	Explicit bool     `json:"explicit,omitempty"` // such a package that its script asked for by name
 	Paths    []string `json:"paths,omitempty"`    // what a script created
 	Backup   string   `json:"backup,omitempty"`   // name of the backup dir with a link's or file's original; empty: nothing was there
 	Shell    string   `json:"shell,omitempty"`    // login shell before a script changed it
@@ -144,7 +144,7 @@ func (r *Record) Save(stateHome string) error {
 	if err != nil {
 		return fmt.Errorf("write install record: %w", err)
 	}
-	if err := dotfiles.WriteFile(path(stateHome), string(data)+"\n"); err != nil {
+	if err := dotfiles.WriteFile(path(stateHome), string(data)+"\n", 0o600); err != nil {
 		return fmt.Errorf("write install record: %w", err)
 	}
 	return nil

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/record"
 )
@@ -31,6 +32,7 @@ type Recorder struct {
 	Probe      func(items []plan.Item) (*plan.Facts, error) // what the plan would see for remote, flatpak and script items
 	Runtimes   func() (bool, error)                         // a user Flatpak runtime is installed
 	Paths      func(script string) ([]string, error)        // what the script's install() creates
+	Packages   func(script string) ([]string, error)        // the packages it asks the package manager for
 	Shell      func() (string, error)                       // the login shell
 }
 
@@ -38,16 +40,9 @@ type Recorder struct {
 // there as had, and saves the record. Links and files are left out: an ok one
 // without an entry was made before cdots kept a record.
 func (r *Recorder) Start(items []plan.Item) error {
-	list := filepath.Join(r.StateHome, "cdots", "bootstrap-packages")
-	data, err := os.ReadFile(list)
-	imported := err == nil
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("read bootstrap.sh's packages: %w", err)
-	}
-	if imported {
-		if err := r.importBootstrap(strings.Fields(string(data))); err != nil {
-			return fmt.Errorf("import %s: %w", list, err)
-		}
+	imported, err := r.Import()
+	if err != nil {
+		return err
 	}
 	for _, it := range items {
 		if it.Status == plan.StatusOK && it.Kind != "link" && it.Kind != "file" {
@@ -58,11 +53,32 @@ func (r *Recorder) Start(items []plan.Item) error {
 		return err
 	}
 	if imported {
-		if err := os.Remove(list); err != nil {
+		if err := os.Remove(r.bootstrapList()); err != nil {
 			return fmt.Errorf("remove the imported list: %w", err)
 		}
 	}
 	return nil
+}
+
+// bootstrapList is where bootstrap.sh leaves the packages it installed.
+func (r *Recorder) bootstrapList() string {
+	return filepath.Join(r.StateHome, "cdots", "bootstrap-packages")
+}
+
+// Import adds bootstrap.sh's list, when there is one, to the record in
+// memory: Start saves it and removes the list.
+func (r *Recorder) Import() (imported bool, err error) {
+	data, err := os.ReadFile(r.bootstrapList())
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read bootstrap.sh's packages: %w", err)
+	}
+	if err := r.importBootstrap(strings.Fields(string(data))); err != nil {
+		return false, fmt.Errorf("import %s: %w", r.bootstrapList(), err)
+	}
+	return true, nil
 }
 
 // importBootstrap records the packages bootstrap.sh installed: the ones it
@@ -142,6 +158,9 @@ func (r *Recorder) before(s Step) (seen, error) {
 			continue // another checkout's link: cdots made it before it kept a record
 		case it.Status == plan.StatusReplace:
 			e.Backup = filepath.Base(r.Backup)
+			if old := r.Record.Get(e.Kind, e.Name); old != nil && old.Backup != "" && r.neverMoved(old.Backup, s.Link) {
+				old.Backup = e.Backup
+			}
 		case s.File != nil && r.Record.Get(e.Kind, e.Name) == nil:
 			// Kept before the entry says so: an interrupted run never leaves an
 			// entry whose original is only at the target.
@@ -180,6 +199,18 @@ func (r *Recorder) before(s Step) (seen, error) {
 		}
 	}
 	return was, r.Record.Save(r.StateHome)
+}
+
+// neverMoved reports whether op is about to move a file whose entry names a
+// backup that is not there: the run that made the entry was interrupted
+// before moving it.
+func (r *Recorder) neverMoved(backup string, op *dotfiles.Op) bool {
+	info, err := os.Lstat(filepath.Join(op.Home, op.Rel))
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(r.StateHome, "cdots", "backup", backup, op.Rel))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // after records what the step brought besides its items, then drops the
@@ -312,22 +343,25 @@ func (r *Recorder) attribute(names, items []string, upgrade bool) error {
 	return errors.Join(errs...)
 }
 
-// script records in the script's entry, when cdots installed it, the new
-// packages, the new paths and the login shell it replaced.
+// script records, when cdots installed the script, the new packages it asked
+// for with what those need, and in its entry the new paths and the login
+// shell it replaced.
 func (r *Recorder) script(name string, added []string, was seen) error {
 	if e := r.Record.Get(record.KindScript, name); e == nil || e.Had {
 		return nil
 	}
-	var errs []error
-	if len(added) > 0 {
-		explicit, err := r.Explicit()
-		if err != nil {
+	asked, err := r.Packages(name)
+	errs := []error{err}
+	for _, p := range added {
+		e := record.Entry{Kind: record.KindPackage, Name: p, For: []string{name}, Explicit: slices.Contains(asked, p)}
+		if !e.Explicit {
+			dependents, err := r.Dependents(p)
 			errs = append(errs, err)
-			added = nil
+			if !slices.ContainsFunc(dependents, func(d string) bool { return slices.Contains(asked, d) }) {
+				continue // installed meanwhile from another terminal
+			}
 		}
-		for _, p := range added {
-			r.Record.Add(record.Entry{Kind: record.KindPackage, Name: p, For: []string{name}, Explicit: slices.Contains(explicit, p)})
-		}
+		r.Record.Add(e)
 	}
 	e := r.Record.Get(record.KindScript, name)
 	paths, err := r.Paths(name)
@@ -345,10 +379,10 @@ func (r *Recorder) script(name string, added []string, was seen) error {
 	return errors.Join(errs...)
 }
 
-// existing returns the paths something is at.
+// existing returns the paths something is at, or that cannot be looked at.
 func existing(paths []string) []string {
 	return slices.DeleteFunc(slices.Clone(paths), func(p string) bool {
 		_, err := os.Lstat(p)
-		return err != nil
+		return errors.Is(err, fs.ErrNotExist)
 	})
 }

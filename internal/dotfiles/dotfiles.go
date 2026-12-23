@@ -195,6 +195,22 @@ func OtherCheckout(target, dest string, l Link) string {
 	return dir
 }
 
+// Ours reports whether cdots made a symlink at target for the dotfile rel,
+// going by its destination dest: into the repo at dir's home/, into any cdots
+// checkout (see OtherCheckout), or dangling where a checkout that is gone had
+// the file.
+func Ours(dir, target, dest, rel string) bool {
+	if !filepath.IsAbs(dest) {
+		dest = filepath.Join(filepath.Dir(target), dest)
+	}
+	dest = filepath.Clean(dest)
+	if strings.HasPrefix(dest, filepath.Join(dir, "home")+string(filepath.Separator)) || OtherCheckout(target, dest, Link{Rel: rel}) != "" {
+		return true
+	}
+	_, err := os.Stat(dest)
+	return errors.Is(err, fs.ErrNotExist) && checkoutOf(dest, rel) != ""
+}
+
 // checkoutOf returns <dir> when path is <dir>/home/<layer>/<rel>, else "".
 func checkoutOf(path, rel string) string {
 	layerDir, ok := strings.CutSuffix(path, string(filepath.Separator)+filepath.FromSlash(rel))
@@ -267,8 +283,8 @@ func BackupDir(stateHome string, now time.Time) string {
 }
 
 // WriteFile replaces the file at path atomically: it creates the parent dir,
-// writes a temp file next to it (0644) and renames it over path.
-func WriteFile(path, content string) error {
+// writes a temp file with mode next to it and renames it over path.
+func WriteFile(path, content string, mode fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -284,7 +300,7 @@ func WriteFile(path, content string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)

@@ -26,6 +26,7 @@ type machine struct {
 	facts      plan.Facts
 	runtimes   bool
 	paths      []string
+	packages   []string // what the script says it installs
 	shell      string
 	queryErr   error // of the installed names query
 }
@@ -43,6 +44,7 @@ func (m *machine) recorder(t *testing.T, entries ...record.Entry) *Recorder {
 		Probe:      func([]plan.Item) (*plan.Facts, error) { return &m.facts, nil },
 		Runtimes:   func() (bool, error) { return m.runtimes, nil },
 		Paths:      func(string) ([]string, error) { return m.paths, nil },
+		Packages:   func(string) ([]string, error) { return m.packages, nil },
 		Shell:      func() (string, error) { return m.shell, nil },
 	}
 }
@@ -234,11 +236,13 @@ func TestRecorder_Step(t *testing.T) {
 			want:    []record.Entry{pkg("zed"), pkg("nodejs")},
 		},
 		{
-			name: "script: its packages, the explicit ones marked",
+			name: "script: the packages it says it installs and what they need, not the user's from another terminal",
 			step: script("brave"),
 			run: func(m *machine) {
-				m.installed = append(m.installed, "brave-browser", "keyring")
-				m.explicit = []string{"brave-browser"}
+				m.packages = []string{"brave-browser", "was-there"}
+				m.installed = append(m.installed, "brave-browser", "keyring", "mine", "mine-lib")
+				m.explicit = []string{"brave-browser", "mine"}
+				m.dependents = map[string][]string{"keyring": {"brave-browser"}, "mine-lib": {"mine"}}
 			},
 			want: []record.Entry{
 				{Kind: record.KindScript, Name: "brave"},
@@ -284,9 +288,12 @@ func TestRecorder_Step(t *testing.T) {
 		{
 			name: "failed script that installed a package is recorded with it",
 			step: script("tool"),
-			run:  func(m *machine) { m.installed = append(m.installed, "x") },
+			run: func(m *machine) {
+				m.packages = []string{"x"}
+				m.installed = append(m.installed, "x")
+			},
 			err:  failed,
-			want: []record.Entry{scriptEntry, pkg("x", "tool")},
+			want: []record.Entry{scriptEntry, {Kind: record.KindPackage, Name: "x", For: []string{"tool"}, Explicit: true}},
 		},
 		{
 			name: "failed script whose installed() passes is recorded",
@@ -442,6 +449,7 @@ func TestRecorder_Links(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := (&machine{}).recorder(t, tt.entries...)
+			write(t, filepath.Join(r.StateHome, "cdots", "backup", "20261209-172433", rel), "first original")
 			home, repo := t.TempDir(), t.TempDir()
 			source := filepath.Join(repo, "home", "base", rel)
 			write(t, source, "cdots")
@@ -467,8 +475,20 @@ func TestRecorder_Links(t *testing.T) {
 		})
 	}
 
+	// Interrupted before the original was moved, the entry names a backup that
+	// is not there; the replace that does move it corrects the entry.
+	home := t.TempDir()
+	write(t, filepath.Join(home, rel), "mine")
+	r := (&machine{}).recorder(t, withBackup("20261209-172433"))
+	moved := Step{Items: []plan.Item{{Kind: "link", Name: "~/" + rel, Status: plan.StatusReplace}}, Link: &dotfiles.Op{Home: home, Rel: rel, Source: "/repo/x", Backup: r.Backup}}
+	if _, err := r.step(moved, func(s Step) (bool, error) { return false, s.Link.Run(io.Discard) }); err != nil {
+		t.Fatal(err)
+	}
+	checkEntries(t, saved(t, r), []record.Entry{withBackup(runName)})
+	checkFile(t, filepath.Join(r.Backup, rel), "mine")
+
 	// The original was moved but the link failed: the record says where it is.
-	r := (&machine{}).recorder(t)
+	r = (&machine{}).recorder(t)
 	op := &dotfiles.Op{Home: t.TempDir(), Rel: rel, Backup: r.Backup}
 	s := Step{Items: []plan.Item{{Kind: "link", Name: "~/" + rel, Status: plan.StatusReplace}}, Link: op}
 	_, err := r.step(s, func(Step) (bool, error) {

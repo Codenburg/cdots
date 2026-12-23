@@ -54,3 +54,41 @@ func errText(err error) string {
 	}
 	return err.Error()
 }
+
+// S2: a role's items are its file's and its distro table's; what base, the
+// distro's top level, the host file and the other picked roles list is told
+// apart, skip is ignored, and the role need not be picked.
+func TestInputs_RoleItems(t *testing.T) {
+	dir := writeRepo(t, map[string]string{
+		"config/base.toml":          "packages = [\"git\"]\nscripts = [\"fish-shell\"]\n",
+		"config/cachyos.toml":       "packages = [\"paru\"]\n[desktop]\naur = [\"etcher\"]\n[develop]\npackages = [\"zed\"]\n",
+		"config/roles/desktop.toml": "packages = [\"flashrom\", \"git\"]\nflatpaks = [\"org.x.App\"]\n",
+		"config/roles/develop.toml": "packages = [\"flashrom\"]\nscripts = [\"fnm\"]\n",
+		"config/roles/server.toml":  "packages = [\"nginx\"]\n",
+		"config/hosts/box.toml":     "roles = [\"desktop\"]\npackages = [\"steam\"]\nskip = [\"flashrom\"]\n",
+	})
+	in, err := config.ReadInputs(dir, "cachyos", "box", []string{"desktop", "develop", "server"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := []string{"git", "paru", "steam"}
+	for _, tt := range []struct {
+		role        string
+		own, others config.Items
+	}{
+		{"desktop",
+			config.Items{Packages: []string{"flashrom", "git", "etcher"}, Flatpaks: []string{"org.x.App"}, Scripts: []string{}},
+			config.Items{Packages: rest, Flatpaks: []string{}, Scripts: []string{"fish-shell"}}},
+		{"develop",
+			config.Items{Packages: []string{"flashrom", "zed"}, Flatpaks: []string{}, Scripts: []string{"fnm"}},
+			config.Items{Packages: []string{"git", "paru", "steam", "flashrom", "etcher"}, Flatpaks: []string{"org.x.App"}, Scripts: []string{"fish-shell"}}},
+	} {
+		own, others, err := in.RoleItems(tt.role)
+		if err != nil || !reflect.DeepEqual(own, tt.own) || !reflect.DeepEqual(others, tt.others) {
+			t.Errorf("RoleItems(%s) = %v, %v, %v\nwant %v, %v", tt.role, own, others, err, tt.own, tt.others)
+		}
+	}
+	if _, _, err := in.RoleItems("gone"); err == nil {
+		t.Error("RoleItems() of a role that was not read: want error")
+	}
+}

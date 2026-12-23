@@ -1,6 +1,7 @@
 # shellcheck shell=bash
 # Sourced by cdots: installed() exits 0 iff present (no network, sudo or
-# writes); install() installs non-interactively and never edits shell rc files.
+# writes); install() installs non-interactively and never edits shell rc files;
+# packages() prints the packages it installs.
 #
 # balenaEtcher: the .deb asset of the latest github.com/balena-io/etcher release.
 
@@ -17,4 +18,8 @@ install() {
   trap 'rm -rf "$etcher_tmp"' EXIT
   curl -fsSLo "$etcher_tmp/${url##*/}" "$url"
   sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$etcher_tmp/${url##*/}"
+}
+
+packages() {
+  printf '%s\n' balena-etcher
 }

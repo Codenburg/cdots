@@ -82,10 +82,12 @@ cd ~/cdots                                # your checkout
 ./cdots apply --dry-run --distro fedora   # preview another distro (fedora|mint|cachyos)
 ./cdots apply --skip vim,~/.bashrc        # leave these items out of this run
 ./cdots apply                             # install what's missing, link dotfiles
+./cdots rollback --dry-run                # what a rollback would remove, restore and keep
+./cdots rollback develop                  # undo one role (no role: everything), asks once
 ./cdots help                              # usage
 ```
 
-`--dir DIR` (accepted by `info` and `apply`) points cdots at a checkout; by
+`--dir DIR` (accepted by `info`, `apply` and `rollback`) points cdots at a checkout; by
 default it uses the executable's directory when that holds `config/base.toml`,
 else the current directory.
 
@@ -189,11 +191,13 @@ config/fedora.toml               top level for base, [<role>] tables per role
 config/mint.toml
 config/hosts/<hostname>.toml   per host, optional: picks the roles
 config/installed/<hostname>.json  what an apply from before the install record
-                               installed there (see What cdots apply does)
+                               installed there (see Rollback)
 scripts/<name>[.<distro>].sh   software that doesn't come from a repo
 home/base/                     dotfiles for every machine, mirrors $HOME
 home/<role>/                   dotfiles for one role, mirrors $HOME
 bootstrap.sh                   fresh-machine entry point
+internal/record/               the record of what apply installed
+internal/rollback/             plans and runs cdots rollback from that record
 internal/tui/                  the TUI (Bubble Tea v2) and its embedded logo
 ```
 
@@ -264,7 +268,8 @@ Rules:
 
 For a script named `brave`, cdots uses `scripts/brave.<distro>.sh` if it
 exists, else `scripts/brave.sh`. The file is sourced by bash and defines two
-functions, plus `paths` when `install` creates files outside packages:
+functions, plus `packages` when `install` installs some and `paths` when it
+creates files outside them:
 
 ```bash
 # scripts/brave.fedora.sh
@@ -280,6 +285,9 @@ install() {                      # runs only when missing
 paths() {                        # optional: what install creates
   echo /etc/yum.repos.d/brave-browser.repo
 }
+packages() {                     # optional: the packages install asks for
+  printf '%s\n' dnf-plugins-core brave-browser
+}
 ```
 
 - `installed` has no side effects (no network, no sudo, no writes); it also
@@ -289,7 +297,10 @@ paths() {                        # optional: what install creates
 - `paths` prints one absolute path per line, with no side effects; globs are
   fine, and paths that don't exist are ignored. cdots calls it before and
   after `install` and records only the paths that are new. Leave out packages
-  (cdots sees those itself) and anything that holds the user's data.
+  and anything that holds the user's data.
+- `packages` prints one package name per line. Of the packages that are new
+  after `install`, cdots records these and what they need; any other is one
+  you installed meanwhile, and stays yours.
 
 ## Dotfiles
 
@@ -377,8 +388,77 @@ then shows e.g. `not set · small (suggested)`. Hosts that don't link
     starts from `config/installed/<hostname>.json` (full, then short
     hostname), only while the backup dir of the apply it names in `applied`
     exists: a reinstalled machine ignores it.
+  - [`cdots rollback`](#rollback) undoes what the record says cdots did.
 - Re-running only does what is missing; when nothing is missing, no package
   manager runs and nothing is upgraded.
+
+## Rollback
+
+```sh
+./cdots rollback [ROLE] [--dry-run] [--yes] [--dir DIR]
+```
+
+Undoes what cdots installed and configured, going by the record `apply` keeps
+(`installed.json`, see [What `cdots apply` does](#what-cdots-apply-does)):
+one role, or everything without `ROLE`. It prints the plan, each item with its
+reason, and asks once; only `y` or `yes` goes on, anything else changes
+nothing and exits 1. `--dry-run` only prints the plan, `--yes` does not ask.
+With nothing to undo it says so and exits 0. Like apply, it refuses to run as
+root and calls `sudo` itself.
+
+A role covers what `config/roles/<role>.toml`, its distro table and
+`home/<role>/` list, except what base, the distro file's top level, the host
+file or another picked role also lists. The role need not be picked. What no
+config lists any more is only undone with everything.
+
+**Removes**, only when cdots installed it:
+
+- Packages, and the ones that came with them, with `pacman -R`, `rpm -e` or
+  `dpkg -r`: these take nothing else along and refuse a package something
+  needs. When the batch fails, each name is tried on its own.
+- Flatpak apps, then the runtimes nothing uses any more, then the Flathub
+  remote and `flatpak` itself when no other app needs them. The apps' data
+  stays.
+- What the scripts created (`paths()`), with `sudo` outside `$HOME`.
+- Dotfile links and Alacritty's `local.toml` where nothing was there before.
+- The rolled back roles from the host file's `roles`, so the next apply does
+  not install them again. If the host file would not load without them (for
+  example a `skip` entry that then matches nothing), it is left as it is.
+
+**Restores** the originals of the dotfiles and `local.toml` from the backup
+dir, and the login shell a script replaced.
+
+**Keeps**, saying why:
+
+- What was there before cdots, even if cdots reinstalled it later, and what
+  is installed but not in the record.
+- A package that something staying needs, that you marked as explicitly
+  installed after it came as a dependency, or that is your login shell.
+- A dotfile or `local.toml` you replaced or edited, a script's symlink you
+  repointed, and a login shell you changed since. Links, files and paths
+  under `$HOME` are checked again right before they are touched.
+- A link whose original is no longer in the backup dir.
+
+An item leaves the record once it is undone. A failed step is reported, the
+rest still run, and the exit code is non-zero; running it again retries what
+is left.
+
+A machine where cdots was applied before it kept a record starts from
+`config/installed/<hostname>.json`. Without that file nothing there counts as
+installed by cdots, so everything is kept.
+
+What a rollback does not undo:
+
+- App data and settings, system upgrades (dependencies a later upgrade
+  brought included), the cdots checkout and the backups.
+- Empty dirs left where a dotfile was, config files you changed that belong
+  to a removed package, and the line `fish-shell` may have added to
+  `/etc/shells`.
+- `base` stays in the config: the next `cdots apply` installs and links it
+  again.
+
+Removing a Node version cdots installed also removes the npm packages you
+installed globally in it.
 
 ## Development
 

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by cdots: installed() exits 0 iff present (no network, sudo or
 # writes); install() installs non-interactively and never edits shell rc files;
-# paths() prints what install() creates.
+# paths() prints what install() creates, packages() the packages it installs.
 #
 # Brave from the official Brave rpm repo (https://brave.com/linux/, dnf5).
 
@@ -18,4 +18,8 @@ install() {
 
 paths() {
   echo /etc/yum.repos.d/brave-browser.repo
+}
+
+packages() {
+  printf '%s\n' dnf-plugins-core brave-browser
 }

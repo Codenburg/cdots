@@ -150,3 +150,64 @@ func writeHostKey(path, host, key, value string, ok func(*layer) bool) error {
 	}
 	return nil
 }
+
+// Items are the names some config files list.
+type Items struct {
+	Packages []string // native and AUR
+	Flatpaks []string
+	Scripts  []string
+}
+
+// RoleItems returns what role lists (its file and its distro table) and what
+// base, the distro's top level, the host file and the other roles it picks
+// list. The host's skip is ignored: an item may have been installed before it
+// was skipped. role need not be picked, but ReadInputs must have read it.
+func (in *Inputs) RoleItems(role string) (own, others Items, err error) {
+	mine, err := in.roleLayers(role)
+	if err != nil {
+		return Items{}, Items{}, err
+	}
+	rest := []*layer{in.base, in.dist}
+	if in.hostLayer != nil {
+		rest = append(rest, in.hostLayer)
+		for _, name := range dedupe(in.hostLayer.Roles) {
+			if name == role {
+				continue
+			}
+			layers, err := in.roleLayers(name)
+			if err != nil {
+				return Items{}, Items{}, err
+			}
+			rest = append(rest, layers...)
+		}
+	}
+	return itemsOf(mine), itemsOf(rest), nil
+}
+
+// roleLayers returns role's file and its distro table, when there is one.
+func (in *Inputs) roleLayers(role string) ([]*layer, error) {
+	r := in.roles[role]
+	if r.err != nil {
+		return nil, r.err
+	}
+	if r.l == nil {
+		return nil, fmt.Errorf("role %q: its config was not read", role)
+	}
+	layers := []*layer{r.l}
+	if t := in.dist.tables[role]; t != nil {
+		layers = append(layers, t)
+	}
+	return layers, nil
+}
+
+// itemsOf merges what layers list, in order.
+func itemsOf(layers []*layer) Items {
+	var packages, aur, flatpaks, scripts []string
+	for _, l := range layers {
+		packages = append(packages, l.Packages...)
+		aur = append(aur, l.AUR...)
+		flatpaks = append(flatpaks, l.Flatpaks...)
+		scripts = append(scripts, l.Scripts...)
+	}
+	return Items{Packages: dedupe(append(packages, aur...)), Flatpaks: dedupe(flatpaks), Scripts: dedupe(scripts)}
+}

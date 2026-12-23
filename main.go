@@ -65,6 +65,16 @@ Usage:
         names them, e.g. vim,~/.bashrc; repeating --skip adds more) for
         this run; each must be an item that is not ok. To skip one for good, add it to the host file's
         skip key.
+  cdots rollback [ROLE] [--dry-run] [--yes] [--dir DIR]
+        Undo what cdots installed and configured, going by its record: one
+        role, or everything without ROLE. It prints what it removes, restores
+        (your original dotfiles and login shell) and keeps, each with the
+        reason, then asks once; only y or yes goes on. What was there before
+        cdots, what you changed since and what something else needs is kept.
+        The role leaves the host file's roles.
+        --dry-run only prints the plan. --yes does not ask.
+        A failed step is reported, the rest still run, and the run exits 1 at
+        the end; running it again retries what is left.
 
 --dir defaults to the executable's directory when it holds config/base.toml,
 else the current directory.
@@ -92,6 +102,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return runInfo(args[1:], stdout)
 	case "apply":
 		return runApply(args[1:], stdout, stderr)
+	case "rollback":
+		return runRollback(args[1:], os.Stdin, stdout, stderr)
 	default:
 		return fmt.Errorf("unknown command %q (run 'cdots help')", args[0])
 	}
@@ -204,15 +216,20 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	fmt.Fprintln(stdout)
 	failed := apply.Run(steps, rec, os.Stdin, stdout, stderr)
 	if len(failed) > 0 {
-		// A retried batch lists each failed name, so this can exceed len(steps).
-		fmt.Fprintf(stderr, "\nfailed (%d):\n", len(failed))
-		for _, name := range failed {
-			fmt.Fprintf(stderr, "  %s\n", name)
-		}
+		listFailed(stderr, failed)
 		return fmt.Errorf("apply: %d failed (listed above)", len(failed))
 	}
 	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
 	return nil
+}
+
+// listFailed prints the failed steps. A retried batch lists each failed name,
+// so there can be more than steps.
+func listFailed(stderr io.Writer, failed []string) {
+	fmt.Fprintf(stderr, "\nfailed (%d):\n", len(failed))
+	for _, name := range failed {
+		fmt.Fprintf(stderr, "  %s\n", name)
+	}
 }
 
 // newRecorder loads the install record of this machine and returns the
@@ -234,6 +251,7 @@ func newRecorder(cfg *config.Config, home string) (*apply.Recorder, error) {
 		Probe:      func(items []plan.Item) (*plan.Facts, error) { return probe.Items(cfg, items) },
 		Runtimes:   probe.Runtimes,
 		Paths:      func(script string) ([]string, error) { return probe.ScriptPaths(cfg, script) },
+		Packages:   func(script string) ([]string, error) { return probe.ScriptPackages(cfg, script) },
 		Shell:      probe.Shell,
 	}, nil
 }
