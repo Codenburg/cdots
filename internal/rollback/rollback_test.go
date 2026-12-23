@@ -116,6 +116,21 @@ func TestBuild(t *testing.T) {
 			remove:  []string{"package unlisted: installed by cdots"},
 		},
 		{
+			name:    "a package that came with one that stays, stays, and so does what it needs",
+			entries: []record.Entry{pkg("jq"), pkg("fish"), pkg("less", "fish", "jq"), pkg("lib", "fish", "jq"), pkg("oniguruma", "jq")},
+			scope:   rollback.Scope{Role: "develop", Items: keys("package", "jq"), Stays: keys("package", "fish")},
+			facts: rollback.Facts{Installed: set("jq", "fish", "less", "lib", "oniguruma"),
+				Dependents: map[string][]string{"lib": {"less"}, "oniguruma": {"jq"}}},
+			remove: []string{"package jq: installed by cdots", "package oniguruma: came with jq"},
+			keep:   []string{"package less: came with fish, which stays", "package lib: needed by less"},
+		},
+		{
+			name:    "also when it stays for another reason",
+			entries: []record.Entry{pkg("fish"), pkg("less", "fish")},
+			facts:   rollback.Facts{Shell: "/usr/bin/fish", Installed: set("fish", "less")},
+			keep:    []string{"package fish: it is your login shell", "package less: came with fish, which stays"},
+		},
+		{
 			name: "a dependency goes only when all that needs it goes",
 			entries: []record.Entry{pkg("zed"), pkg("etcher"), pkg("ada", "zed"), pkg("nodejs", "zed"), pkg("shared", "zed", "etcher"),
 				{Kind: "package", Name: "brave", For: []string{"tool"}, Explicit: true}},

@@ -252,24 +252,24 @@ func TestRun_Shell(t *testing.T) {
 	}{
 		{
 			name: "restored before its package goes", chsh: true,
-			commands: []string{"sudo -v", "sudo chsh -s /bin/sh me", "sudo pacman -R --noconfirm fish zed"},
+			commands: []string{"sudo -v", "sudo chsh -s /bin/sh me", "sudo pacman -R --noconfirm fish zed less"},
 		},
 		{
 			name:     "usermod where chsh is missing",
-			commands: []string{"sudo -v", "sudo usermod -s /bin/sh me", "sudo pacman -R --noconfirm fish zed"},
+			commands: []string{"sudo -v", "sudo usermod -s /bin/sh me", "sudo pacman -R --noconfirm fish zed less"},
 		},
 		{
-			name: "not restored: its package stays in this run", chsh: true, fails: []string{"/bin/sh"},
+			name: "not restored: its package and what came with it stay in this run", chsh: true, fails: []string{"/bin/sh"},
 			commands: []string{"sudo -v", "sudo chsh -s /bin/sh me", "sudo pacman -R --noconfirm zed"},
 			failed:   []string{"restore login shell /bin/sh"},
-			entries:  []string{"package fish", "script fish-shell"},
+			entries:  []string{"package fish", "package less", "script fish-shell"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			m := newMachine(t, "cachyos", tt.fails...)
-			m.facts.Installed = set("fish", "zed")
+			m.facts.Installed = set("fish", "zed", "less")
 			m.facts.Shell, m.facts.Chsh = "/usr/bin/fish", tt.chsh
-			failed, _ := m.run(m.plan(rollback.Scope{}, pkg("fish"), pkg("zed"), record.Entry{Kind: record.KindScript, Name: "fish-shell", Shell: "/bin/sh"}))
+			failed, _ := m.run(m.plan(rollback.Scope{}, pkg("fish"), pkg("zed"), pkg("less", "fish"), record.Entry{Kind: record.KindScript, Name: "fish-shell", Shell: "/bin/sh"}))
 			equal(t, "failed", failed, tt.failed)
 			equal(t, "commands", m.lines("fake/log"), tt.commands)
 			equal(t, "entries", m.saved(), tt.entries)

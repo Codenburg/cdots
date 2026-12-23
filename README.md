@@ -443,7 +443,7 @@ dir, and the login shell a script replaced.
 
 - What was there before cdots, even if cdots reinstalled it later, and what
   is installed but not in the record.
-- A package that something staying needs, that you marked as explicitly
+- A package that something staying needs or brought, that you marked as explicitly
   installed after it came as a dependency, or that is your login shell.
 - A dotfile or `local.toml` you replaced or edited, a script's symlink you
   repointed, and a login shell you changed since. Links, files and paths

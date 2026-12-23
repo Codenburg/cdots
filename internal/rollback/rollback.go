@@ -432,8 +432,29 @@ func (b *builder) removable(path string) bool {
 	return filepath.IsAbs(path) && !inside(path, b.f.Home)
 }
 
+// neededBy says what keeps e while the packages in goes go: something that
+// needs it, or an item it came with (one that recommends it, for example).
+// It is empty when nothing does.
+func (b *builder) neededBy(e record.Entry, goes map[string]bool) string {
+	users := slices.DeleteFunc(slices.Clone(b.f.Dependents[e.Name]), func(name string) bool { return goes[name] })
+	switch len(users) {
+	case 0:
+	case 1:
+		return "needed by " + users[0]
+	default:
+		return fmt.Sprintf("needed by %s and %d more", users[0], len(users)-1)
+	}
+	for _, owner := range e.For {
+		p, script := b.rec.Get(record.KindPackage, owner), b.rec.Get(record.KindScript, owner)
+		if p != nil && !p.Had && b.f.Installed[owner] && !goes[owner] ||
+			script != nil && !script.Had && !b.s.covers(b.rec, *script) {
+			return "came with " + owner + ", which stays"
+		}
+	}
+	return ""
+}
+
 // planPackages removes the packages in scope that nothing staying needs.
-// Dependents are transitive, so one pass over the candidates is enough.
 func (b *builder) planPackages() {
 	loginShell := filepath.Base(b.f.Shell)
 	if b.oldShell != "" {
@@ -457,21 +478,29 @@ func (b *builder) planPackages() {
 			goes[e.Name] = true
 		}
 	}
-	for _, e := range candidates {
-		users := slices.DeleteFunc(slices.Clone(b.f.Dependents[e.Name]), func(name string) bool { return goes[name] })
-		switch {
-		case len(users) > 1:
-			b.keep(e.Kind, e.Name, fmt.Sprintf("needed by %s and %d more", users[0], len(users)-1))
-		case len(users) == 1:
-			b.keep(e.Kind, e.Name, "needed by "+users[0])
-		default:
-			reason := "installed by cdots"
-			if len(e.For) > 0 {
-				reason = "came with " + strings.Join(e.For, ", ")
+	why := map[string]string{} // why a candidate stays
+	for more := true; more; {  // one that stays may keep others
+		more = false
+		for _, e := range candidates {
+			if !goes[e.Name] {
+				continue
 			}
-			b.remove(e.Kind, e.Name, reason)
-			b.packages = append(b.packages, e.Name)
+			if why[e.Name] = b.neededBy(e, goes); why[e.Name] != "" {
+				goes[e.Name], more = false, true
+			}
 		}
+	}
+	for _, e := range candidates {
+		switch {
+		case !goes[e.Name]:
+			b.keep(e.Kind, e.Name, why[e.Name])
+			continue
+		case len(e.For) > 0:
+			b.remove(e.Kind, e.Name, "came with "+strings.Join(e.For, ", "))
+		default:
+			b.remove(e.Kind, e.Name, "installed by cdots")
+		}
+		b.packages = append(b.packages, e.Name)
 	}
 	sort.SliceStable(b.packages, func(i, j int) bool {
 		return len(b.f.Dependents[b.packages[i]]) < len(b.f.Dependents[b.packages[j]])

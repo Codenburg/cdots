@@ -222,7 +222,7 @@ func (r *runner) step(s apply.Step, run func(apply.Step) (bool, error)) (bool, e
 }
 
 // left returns the packages or apps among items to remove: still installed,
-// and neither held nor needed by a held one.
+// and neither held nor needed by a held one, or brought by it.
 func (r *runner) left(kind string, items []plan.Item) ([]string, error) {
 	installed, err := r.installed(kind)
 	if err != nil {
@@ -231,7 +231,8 @@ func (r *runner) left(kind string, items []plan.Item) ([]string, error) {
 	var names []string
 	for _, it := range items {
 		needs := func(held string) bool {
-			return held == it.Name || slices.Contains(r.p.facts.Dependents[it.Name], held)
+			e := r.rec.Record.Get(kind, it.Name)
+			return held == it.Name || slices.Contains(r.p.facts.Dependents[it.Name], held) || e != nil && slices.Contains(e.For, held)
 		}
 		if installed[it.Name] && !(kind == record.KindPackage && slices.ContainsFunc(r.held, needs)) {
 			names = append(names, it.Name)
