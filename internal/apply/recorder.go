@@ -25,6 +25,7 @@ type Recorder struct {
 	Record    *record.Record
 	StateHome string // where Record is saved (dotfiles.StateHome)
 	Backup    string // this run's backup dir
+	Upgrades  bool   // bootstrap.sh upgraded the system too (pacman -Syu)
 
 	Installed  func() ([]string, error)                     // installed package names
 	Explicit   func() ([]string, error)                     // the ones marked explicitly installed
@@ -65,9 +66,12 @@ func (r *Recorder) bootstrapList() string {
 	return filepath.Join(r.StateHome, "cdots", "bootstrap-packages")
 }
 
-// Import adds bootstrap.sh's list, when there is one, to the record in
-// memory: Start saves it and removes the list.
+// Import settles a step cdots died in, and adds bootstrap.sh's list, when
+// there is one, to the record in memory: Start saves it and removes the list.
 func (r *Recorder) Import() (imported bool, err error) {
+	if err := r.settle(); err != nil {
+		return false, fmt.Errorf("record what an interrupted run installed: %w", err)
+	}
 	data, err := os.ReadFile(r.bootstrapList())
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -102,7 +106,7 @@ func (r *Recorder) importBootstrap(listed []string) error {
 			others = append(others, name)
 		}
 	}
-	return r.attribute(others, asked, true)
+	return r.attribute(others, asked, r.Upgrades)
 }
 
 // WriteFile writes f as apply's write step does, recording it.
@@ -112,53 +116,79 @@ func (r *Recorder) WriteFile(f File, w io.Writer) error {
 	return err
 }
 
-// seen is the machine right before a step, and the entries added for it.
-type seen struct {
-	added     []record.Entry
-	installed []string
-	paths     []string // the script's paths that already existed
-	shell     string
+// errCut stands for the error of a step cdots died in.
+var errCut = errors.New("cdots died during the step")
+
+// settle records what a step cdots died in left behind. An item that is there
+// now may have been installed by the step or by the user since: it is taken
+// for the user's.
+func (r *Recorder) settle() error {
+	p := r.Record.Pending
+	if p == nil {
+		return nil
+	}
+	var installed []string
+	var err error
+	if record.Kind(p.Kind) == record.KindPackage {
+		if installed, err = r.Installed(); err != nil {
+			return err
+		}
+	}
+	present, err := r.present(p, installed, errCut)
+	if err != nil {
+		return err
+	}
+	for _, e := range p.Added {
+		if present(e) {
+			r.Record.Remove(e.Kind, e.Name)
+		}
+	}
+	return r.after(p, errCut)
 }
 
-// step runs s and records what it installed. The missing items are saved
-// first, so an interrupted run is still known; when that fails, s does not
-// run. Existing entries keep what they say: first sight decides.
+// step runs s and records what it installed. What it may change is saved
+// first, so the next command can settle it if cdots dies (see settle); when
+// that fails, s does not run. Existing entries keep what they say: first sight decides.
 func (r *Recorder) step(s Step, run func(Step) (retry bool, err error)) (bool, error) {
 	if len(s.Items) == 0 {
 		return run(s)
 	}
 	was, err := r.before(s)
 	if err != nil {
-		for _, e := range was.added {
+		for _, e := range was.Added {
 			r.Record.Remove(e.Kind, e.Name)
 		}
+		r.Record.Pending = nil
 		return false, fmt.Errorf("not run, it could not be recorded: %w", err)
 	}
 	retry, stepErr := run(s)
-	if err := r.after(s, was, stepErr); err != nil {
+	err = errors.Join(r.after(was, stepErr), r.Record.Save(r.StateHome))
+	if err != nil {
 		return retry, errors.Join(stepErr, fmt.Errorf("record what it installed: %w", err))
 	}
 	return retry, stepErr
 }
 
-// before notes what the step may change and saves an entry for each of its
-// items that has none, after keeping the file it replaces for the first time.
-func (r *Recorder) before(s Step) (seen, error) {
-	var was seen
+// before notes what the step may change and saves it, with an entry for each
+// of its items that has none, after keeping the file it replaces for the
+// first time.
+func (r *Recorder) before(s Step) (*record.Pending, error) {
+	was := &record.Pending{Kind: s.Items[0].Kind}
 	var err error
 	add := func(e record.Entry) {
 		if r.Record.Add(e) {
-			was.added = append(was.added, e)
+			was.Added = append(was.Added, e)
 		}
 	}
 	for _, it := range s.Items {
+		was.Names = append(was.Names, it.Name)
 		e := record.Entry{Kind: record.Kind(it.Kind), Name: it.Name}
 		switch {
 		case it.From != "":
 			continue // another checkout's link: cdots made it before it kept a record
 		case it.Status == plan.StatusReplace:
 			e.Backup = filepath.Base(r.Backup)
-			if old := r.Record.Get(e.Kind, e.Name); old != nil && old.Backup != "" && r.neverMoved(old.Backup, s.Link) {
+			if old := r.Record.Get(e.Kind, e.Name); old != nil && r.noOriginal(old.Backup, s.Link) {
 				old.Backup = e.Backup
 			}
 		case s.File != nil && r.Record.Get(e.Kind, e.Name) == nil:
@@ -188,36 +218,40 @@ func (r *Recorder) before(s Step) (seen, error) {
 		if err != nil {
 			return was, err
 		}
-		was.paths = existing(paths)
-		if was.shell, err = r.Shell(); err != nil {
+		was.Paths = existing(paths)
+		if was.Shell, err = r.Shell(); err != nil {
 			return was, err
 		}
 		fallthrough
 	case record.KindPackage:
-		if was.installed, err = r.Installed(); err != nil {
+		if was.Installed, err = r.Installed(); err != nil {
 			return was, err
 		}
+	}
+	if s.Link == nil && s.File == nil { // those entries say all there is to know
+		r.Record.Pending = was
 	}
 	return was, r.Record.Save(r.StateHome)
 }
 
-// neverMoved reports whether op is about to move a file whose entry names a
-// backup that is not there: the run that made the entry was interrupted
-// before moving it.
-func (r *Recorder) neverMoved(backup string, op *dotfiles.Op) bool {
+// noOriginal reports whether op is about to move a file of the user whose
+// entry has no original: nothing was there when cdots linked it, or the run
+// that made the entry was interrupted before moving it.
+func (r *Recorder) noOriginal(backup string, op *dotfiles.Op) bool {
 	info, err := os.Lstat(filepath.Join(op.Home, op.Rel))
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	_, err = os.Lstat(filepath.Join(r.StateHome, "cdots", "backup", backup, op.Rel))
-	return errors.Is(err, fs.ErrNotExist)
+	return backup == "" || errors.Is(err, fs.ErrNotExist)
 }
 
 // after records what the step brought besides its items, then drops the
 // entries added for items that are still absent, except a script's that left
 // something behind. What cannot be told stays as before saved it.
-func (r *Recorder) after(s Step, was seen, stepErr error) error {
-	kind := record.Kind(s.Items[0].Kind)
+func (r *Recorder) after(was *record.Pending, stepErr error) error {
+	r.Record.Pending = nil
+	kind := record.Kind(was.Kind)
 	var installed []string
 	if kind == record.KindPackage || kind == record.KindScript {
 		var err error
@@ -225,38 +259,36 @@ func (r *Recorder) after(s Step, was seen, stepErr error) error {
 			return err
 		}
 	}
-	present, err := r.present(s, installed, stepErr)
+	present, err := r.present(was, installed, stepErr)
 	if err != nil {
 		return err
 	}
 
 	var added []string
 	for _, name := range installed {
-		if !slices.Contains(was.installed, name) {
+		if !slices.Contains(was.Installed, name) {
 			added = append(added, name)
 		}
 	}
 	var errs []error
 	switch kind {
 	case record.KindPackage:
-		var names []string
-		for _, it := range s.Items {
-			names = append(names, it.Name)
-			if e := r.Record.Get(kind, it.Name); e != nil && slices.Contains(installed, it.Name) {
+		for _, name := range was.Names {
+			if e := r.Record.Get(kind, name); e != nil && slices.Contains(installed, name) {
 				e.For, e.Explicit = nil, false
 			}
 		}
-		errs = append(errs, r.attribute(added, names, s.Items[0].Kind == "pacman"))
+		// After a died run, what no item needs may be the user's too.
+		errs = append(errs, r.attribute(added, was.Names, was.Kind == "pacman" || stepErr == errCut))
 	case record.KindScript:
-		errs = append(errs, r.script(s.Items[0].Name, added, was))
+		errs = append(errs, r.script(was.Names[0], added, was))
 	}
 	// Last, so what a failed step left behind is recorded: a retry finds it there.
-	for _, e := range was.added {
+	for _, e := range was.Added {
 		if !present(e) && !r.leftovers(e) {
 			r.Record.Remove(e.Kind, e.Name)
 		}
 	}
-	errs = append(errs, r.Record.Save(r.StateHome))
 	return errors.Join(errs...)
 }
 
@@ -267,11 +299,11 @@ func (r *Recorder) leftovers(added record.Entry) bool {
 		slices.ContainsFunc(r.Record.Entries, func(p record.Entry) bool { return slices.Contains(p.For, e.Name) }))
 }
 
-// present returns what tells whether an entry added for s is there now.
+// present returns what tells whether an entry added for a step is there now.
 // Packages are looked up in installed; the other kinds are only checked when
 // the step failed.
-func (r *Recorder) present(s Step, installed []string, stepErr error) (func(record.Entry) bool, error) {
-	kind := record.Kind(s.Items[0].Kind)
+func (r *Recorder) present(was *record.Pending, installed []string, stepErr error) (func(record.Entry) bool, error) {
+	kind := record.Kind(was.Kind)
 	switch {
 	case kind == record.KindPackage:
 		return func(e record.Entry) bool { return slices.Contains(installed, e.Name) }, nil
@@ -284,7 +316,11 @@ func (r *Recorder) present(s Step, installed []string, stepErr error) (func(reco
 			return e.Kind == record.KindLink && e.Backup != "" && err == nil
 		}, nil
 	}
-	facts, err := r.Probe(s.Items)
+	var items []plan.Item
+	for _, name := range was.Names {
+		items = append(items, plan.Item{Kind: was.Kind, Name: name})
+	}
+	facts, err := r.Probe(items)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +382,7 @@ func (r *Recorder) attribute(names, items []string, upgrade bool) error {
 // script records, when cdots installed the script, the new packages it asked
 // for with what those need, and in its entry the new paths and the login
 // shell it replaced.
-func (r *Recorder) script(name string, added []string, was seen) error {
+func (r *Recorder) script(name string, added []string, was *record.Pending) error {
 	if e := r.Record.Get(record.KindScript, name); e == nil || e.Had {
 		return nil
 	}
@@ -367,14 +403,14 @@ func (r *Recorder) script(name string, added []string, was seen) error {
 	paths, err := r.Paths(name)
 	errs = append(errs, err)
 	for _, p := range existing(paths) {
-		if !slices.Contains(was.paths, p) && !slices.Contains(e.Paths, p) {
+		if !slices.Contains(was.Paths, p) && !slices.Contains(e.Paths, p) {
 			e.Paths = append(e.Paths, p)
 		}
 	}
 	shell, err := r.Shell()
 	errs = append(errs, err)
-	if err == nil && shell != was.shell && e.Shell == "" {
-		e.Shell = was.shell
+	if err == nil && shell != was.Shell && e.Shell == "" {
+		e.Shell = was.Shell
 	}
 	return errors.Join(errs...)
 }

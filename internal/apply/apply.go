@@ -9,9 +9,12 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/dotfiles"
@@ -223,7 +226,8 @@ func Steps(p plan.Plan, scripts []config.Script, dots Dotfiles) ([]Step, error) 
 // the names of the failed steps (for a retried batch, of the failed names).
 // Before the first step that uses sudo, it runs `sudo -v` once; if that fails,
 // every sudo step is skipped (and not retried) while the others still run.
-// rec records what each executed step installed.
+// On Ctrl-C (or SIGTERM, SIGHUP) the running step ends and the rest do not run;
+// those count as failed. rec records what each executed step installed.
 func Run(steps []Step, rec *Recorder, stdin io.Reader, stdout, stderr io.Writer) []string {
 	return RunEach(steps, rec.step, stdin, stdout, stderr)
 }
@@ -233,6 +237,22 @@ func Run(steps []Step, rec *Recorder, stdin io.Reader, stdout, stderr io.Writer)
 // each calls run with the step, or a changed one, and returns what it does;
 // retry asks for the original step's Retry steps.
 func RunEach(steps []Step, each func(s Step, run func(Step) (retry bool, err error)) (retry bool, err error), stdin io.Reader, stdout, stderr io.Writer) []string {
+	// A signal does not kill cdots here: the running command gets Ctrl-C from
+	// the terminal too, and what it did is recorded before stopping.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(signals)
+	stopped := false
+	interrupted := func() bool {
+		if !stopped {
+			select {
+			case <-signals:
+				stopped = true
+			case <-time.After(50 * time.Millisecond): // the command may end before the signal arrives here
+			}
+		}
+		return stopped
+	}
 	r := &runner{
 		auth: func() error {
 			_, err := runStep(Step{Commands: [][]string{{"sudo", "-v"}}}, stdin, stdout, stderr)
@@ -241,7 +261,8 @@ func RunEach(steps []Step, each func(s Step, run func(Step) (retry bool, err err
 		step: func(s Step) (bool, error) {
 			return each(s, func(s Step) (bool, error) { return runStep(s, stdin, stdout, stderr) })
 		},
-		stderr: stderr,
+		interrupted: interrupted,
+		stderr:      stderr,
 	}
 	return r.run(steps)
 }
@@ -250,6 +271,7 @@ func RunEach(steps []Step, each func(s Step, run func(Step) (retry bool, err err
 type runner struct {
 	auth        func() error             // validates sudo credentials
 	step        func(Step) (bool, error) // like runStep
+	interrupted func() bool              // a signal arrived; nil never
 	stderr      io.Writer
 	sudoChecked bool
 	sudoFailed  bool
@@ -257,7 +279,16 @@ type runner struct {
 
 func (r *runner) run(steps []Step) []string {
 	var failed []string
+	stop := func() bool { return r.interrupted != nil && r.interrupted() }
 	for i, s := range steps {
+		if i > 0 && stop() {
+			var names, quoted []string
+			for _, rest := range steps[i:] {
+				names, quoted = append(names, rest.Name), append(quoted, strconv.Quote(rest.Name))
+			}
+			fmt.Fprintf(r.stderr, "cdots: interrupted; not run: %s\n", strings.Join(quoted, ", "))
+			return append(failed, names...)
+		}
 		if needsSudo(s) {
 			if !r.sudoChecked {
 				r.sudoChecked = true
@@ -281,7 +312,7 @@ func (r *runner) run(steps []Step) []string {
 		if err == nil {
 			continue
 		}
-		if retry {
+		if retry && !stop() {
 			fmt.Fprintf(r.stderr, "cdots: step %q failed: %v; retrying each name on its own\n", s.Name, err)
 			failed = append(failed, r.run(s.Retry)...)
 			continue

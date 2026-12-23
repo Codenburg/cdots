@@ -40,10 +40,22 @@ type Entry struct {
 	Shell    string   `json:"shell,omitempty"`    // login shell before a script changed it
 }
 
+// Pending is the machine right before a step whose result is not recorded
+// yet. It is only on disk while the step runs, or when cdots died in it.
+type Pending struct {
+	Kind      string   `json:"kind"` // of the plan
+	Names     []string `json:"names"`
+	Added     []Entry  `json:"added,omitempty"`     // the entries made for the step
+	Installed []string `json:"installed,omitempty"` // package names
+	Paths     []string `json:"paths,omitempty"`     // the script's paths that already existed
+	Shell     string   `json:"shell,omitempty"`     // login shell
+}
+
 // Record is the content of installed.json, one entry per kind and name.
 type Record struct {
-	Applied string  `json:"applied,omitempty"` // only in config/installed/: the backup dir name of the host's first apply
-	Entries []Entry `json:"entries"`
+	Applied string   `json:"applied,omitempty"` // only in config/installed/: the backup dir name of the host's first apply
+	Pending *Pending `json:"pending,omitempty"`
+	Entries []Entry  `json:"entries"`
 }
 
 // Kind returns the entry kind of a plan item kind.

@@ -246,6 +246,7 @@ func newRecorder(cfg *config.Config, home string) (*apply.Recorder, error) {
 	return &apply.Recorder{
 		Record:     rec,
 		StateHome:  state,
+		Upgrades:   cfg.Distro == "cachyos",
 		Backup:     dotfiles.BackupDir(state, time.Now()),
 		Installed:  func() ([]string, error) { return probe.Installed(cfg.Distro) },
 		Explicit:   func() ([]string, error) { return probe.Explicit(cfg.Distro) },

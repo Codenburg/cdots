@@ -142,7 +142,7 @@ func ScriptPackages(cfg *config.Config, name string) ([]string, error) {
 func scriptList(cfg *config.Config, name, fn string) ([]string, error) {
 	i := slices.IndexFunc(cfg.Scripts, func(s config.Script) bool { return s.Name == name })
 	if i < 0 {
-		return nil, fmt.Errorf("script %q: no resolved path", name)
+		return nil, nil // of an interrupted run; the config has dropped it since
 	}
 	out, err := exec.Command("bash", "-euo", "pipefail", "-c", `source "$0"; if declare -F "$1" >/dev/null; then "$1"; fi`, cfg.Scripts[i].Path, fn).Output()
 	if err != nil {

@@ -362,6 +362,8 @@ then shows e.g. `not set · small (suggested)`. Hosts that don't link
   (`flatpak remote-add --user --if-not-exists flathub ...`).
 - A failed step prints an error and the run continues. Failures are listed at
   the end and the exit code is non-zero.
+- Ctrl-C stops the running command; cdots records what it installed, runs no
+  other step and exits non-zero.
 - Package metadata is refreshed before installing, and only when something
   is missing:
   - CachyOS: one `sudo pacman -Syu --needed --noconfirm <missing packages>`,
@@ -449,6 +451,9 @@ dir, and the login shell a script replaced.
   repointed, and a login shell you changed since. Links, files and paths
   under `$HOME` are checked again right before they are touched.
 - A link whose original is no longer in the backup dir.
+- What an apply that died without a chance to record it (power cut, `kill -9`)
+  was installing and is there now: cdots cannot tell whether you installed it
+  since.
 
 An item leaves the record once it is undone. A failed step is reported, the
 rest still run, and the exit code is non-zero; running it again retries what

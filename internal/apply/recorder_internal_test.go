@@ -37,6 +37,7 @@ func (m *machine) recorder(t *testing.T, entries ...record.Entry) *Recorder {
 	return &Recorder{
 		Record:     &record.Record{Entries: entries},
 		StateHome:  state,
+		Upgrades:   true,
 		Backup:     filepath.Join(state, "cdots", "backup", runName),
 		Installed:  func() ([]string, error) { return slices.Clone(m.installed), m.queryErr },
 		Explicit:   func() ([]string, error) { return m.explicit, nil },
