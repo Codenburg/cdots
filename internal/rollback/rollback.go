@@ -20,14 +20,20 @@ import (
 
 // Kinds only a rollback has, besides the record's.
 const (
-	kindPath  = "path"  // something a script created
-	kindShell = "shell" // the login shell
-	kindRole  = "role"  // a role in the host file
+	KindPath  = "path"  // something a script created
+	KindShell = "shell" // the login shell
+	KindRole  = "role"  // a role in the host file
+)
+
+// Reasons to keep what cdots did not install, as far as it knows.
+const (
+	ThereBefore = "there before cdots"
+	NoRecord    = "cdots has no record of installing it"
 )
 
 // kindOrder is the order kinds are shown in.
 var kindOrder = []string{record.KindPackage, record.KindFlatpak, record.KindRuntimes, record.KindRemote,
-	record.KindScript, kindPath, record.KindLink, record.KindFile, kindShell, kindRole}
+	record.KindScript, KindPath, record.KindLink, record.KindFile, KindShell, KindRole}
 
 // Key names an entry of the record.
 type Key struct{ Kind, Name string }
@@ -138,8 +144,12 @@ type Facts struct {
 	Paths   map[string]Path   // recorded script paths
 }
 
-// Item is one line of the plan.
-type Item struct{ Kind, Name, Reason string }
+// Item is one line of the plan. A Part came with another item: a dependency,
+// the Flatpak runtimes and remote, what a script created, local.toml.
+type Item struct {
+	Kind, Name, Reason string
+	Part               bool
+}
 
 // Plan is what a rollback would do. The unexported fields are what Run needs
 // for the items in Remove and Restore.
@@ -189,8 +199,12 @@ func Build(rec *record.Record, s Scope, f Facts) Plan {
 	b.planFlatpaks()
 	b.planScripts()
 	b.planPackages()
+	b.planScriptItems()
 	b.planHostFile()
 	for _, items := range [][]Item{b.Remove, b.Restore, b.Keep} {
+		for i, it := range items {
+			items[i].Part = b.part(it)
+		}
 		slices.SortStableFunc(items, func(x, y Item) int {
 			return slices.Index(kindOrder, x.Kind) - slices.Index(kindOrder, y.Kind)
 		})
@@ -199,15 +213,27 @@ func Build(rec *record.Record, s Scope, f Facts) Plan {
 }
 
 func (b *builder) remove(kind, name, reason string) {
-	b.Remove = append(b.Remove, Item{kind, name, reason})
+	b.Remove = append(b.Remove, Item{Kind: kind, Name: name, Reason: reason})
 }
 
 func (b *builder) restore(kind, name, reason string) {
-	b.Restore = append(b.Restore, Item{kind, name, reason})
+	b.Restore = append(b.Restore, Item{Kind: kind, Name: name, Reason: reason})
 }
 
 func (b *builder) keep(kind, name, reason string) {
-	b.Keep = append(b.Keep, Item{kind, name, reason})
+	b.Keep = append(b.Keep, Item{Kind: kind, Name: name, Reason: reason})
+}
+
+// part reports whether it came with another item.
+func (b *builder) part(it Item) bool {
+	switch it.Kind {
+	case record.KindRuntimes, record.KindRemote, KindPath, record.KindFile:
+		return true
+	case record.KindPackage:
+		e := b.rec.Get(it.Kind, it.Name)
+		return e != nil && len(e.For) > 0
+	}
+	return false
 }
 
 // owned returns the entries of kinds in scope that cdots installed.
@@ -226,12 +252,12 @@ func (b *builder) owned(kinds ...string) []record.Entry {
 func (b *builder) kept() {
 	for _, e := range b.rec.Entries {
 		if k := (Key{e.Kind, e.Name}); e.Had && b.s.lists(k) && b.present(k) {
-			b.keep(e.Kind, title(k), "there before cdots")
+			b.keep(e.Kind, title(k), ThereBefore)
 		}
 	}
 	for _, k := range b.s.Items {
 		if b.s.lists(k) && b.rec.Get(k.Kind, k.Name) == nil && b.present(k) {
-			reason := "cdots has no record of installing it"
+			reason := NoRecord
 			if k.Kind == record.KindLink || k.Kind == record.KindFile {
 				reason = "cdots has no record of making it"
 			}
@@ -306,11 +332,11 @@ func (b *builder) planShell() {
 		switch {
 		case e.Shell == "" || e.Shell == b.f.Shell:
 		case b.f.Shell != "/usr/bin/fish" && b.f.Shell != "/bin/fish":
-			b.keep(kindShell, b.f.Shell, "you changed it after cdots did")
+			b.keep(KindShell, b.f.Shell, "you changed it after cdots did")
 		case !b.f.Shells[e.Shell]:
-			b.keep(kindShell, b.f.Shell, "your old one, "+e.Shell+", is no longer there")
+			b.keep(KindShell, b.f.Shell, "your old one, "+e.Shell+", is no longer there")
 		default:
-			b.restore(kindShell, e.Shell, "your login shell before cdots")
+			b.restore(KindShell, e.Shell, "your login shell before cdots")
 			b.shell, b.oldShell = e.Name, e.Shell
 		}
 	}
@@ -412,16 +438,16 @@ func (b *builder) planScripts() {
 	for _, x := range there {
 		switch {
 		case goes[x.path]:
-			b.remove(kindPath, b.short(x.path), "created by "+x.script)
+			b.remove(KindPath, b.short(x.path), "created by "+x.script)
 			if n := len(b.paths); n == 0 || b.paths[n-1].script != x.script {
 				b.paths = append(b.paths, scriptPaths{script: x.script})
 			}
 			last := &b.paths[len(b.paths)-1]
 			last.paths = append(last.paths, x.path)
 		case !b.removable(x.path):
-			b.keep(kindPath, b.short(x.path), "cdots does not remove such a path")
+			b.keep(KindPath, b.short(x.path), "cdots does not remove such a path")
 		default:
-			b.keep(kindPath, b.short(x.path), "yours, it links to "+b.short(b.f.Paths[x.path].Dest))
+			b.keep(KindPath, b.short(x.path), "yours, it links to "+b.short(b.f.Paths[x.path].Dest))
 		}
 	}
 }
@@ -507,6 +533,27 @@ func (b *builder) planPackages() {
 	})
 }
 
+// planScriptItems lists the scripts of which a path or a package goes. One
+// whose own package stays is still there: it stays, for the same reason.
+func (b *builder) planScriptItems() {
+	for _, name := range b.scripts {
+		stays := slices.IndexFunc(b.Keep, func(it Item) bool {
+			e := b.rec.Get(it.Kind, it.Name)
+			return e != nil && e.Explicit && slices.Contains(e.For, name)
+		})
+		if stays >= 0 {
+			b.keep(record.KindScript, name, b.Keep[stays].Reason)
+			continue
+		}
+		if slices.ContainsFunc(b.paths, func(s scriptPaths) bool { return s.script == name }) ||
+			slices.ContainsFunc(b.packages, func(p string) bool {
+				return slices.Contains(b.rec.Get(record.KindPackage, p).For, name)
+			}) {
+			b.remove(record.KindScript, name, "installed by cdots")
+		}
+	}
+}
+
 // planHostFile takes the rolled back roles out of the host file. A machine
 // with nothing recorded has nothing to undo there either.
 func (b *builder) planHostFile() {
@@ -518,9 +565,9 @@ func (b *builder) planHostFile() {
 		switch {
 		case slices.Contains(after, role):
 		case b.s.HostErr != nil:
-			b.keep(kindRole, role, fmt.Sprintf("stays in the host file, which would not load without it: %v", b.s.HostErr))
+			b.keep(KindRole, role, fmt.Sprintf("stays turned on on this machine: the host file would not load without it: %v", b.s.HostErr))
 		default:
-			b.remove(kindRole, role, "leaves the host file, so apply does not bring it back")
+			b.remove(KindRole, role, "will be turned off on this machine")
 			b.roles, b.after = b.s.Roles, after
 		}
 	}

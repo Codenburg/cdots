@@ -100,12 +100,17 @@ func runTUI() error {
 		},
 		WriteDisplay: func() (bool, error) { return writeDisplay(dir) },
 		ApplyArgv:    []string{exe, "apply", "--dir", dir},
-		Rollbacks: func() ([]rollback.Plan, error) {
+		Rollbacks: func() ([]rollback.Plan, []config.App, error) {
+			apps, err := config.Apps(dir)
+			if err != nil {
+				return nil, nil, err
+			}
 			r, err := loadRollbacks(dir)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			return r.plans()
+			plans, err := r.plans()
+			return plans, apps, err
 		},
 		RollbackArgv: func(role string) []string { return rollbackArgv(exe, dir, role) },
 	})

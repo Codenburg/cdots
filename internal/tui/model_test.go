@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/rollback"
 )
@@ -43,6 +44,7 @@ type fakeEnv struct {
 	inactive   bool  // WriteDisplay finds alacritty.toml not linked
 	writeErr   error // WriteDisplay fails
 	rollbacks  []rollback.Plan
+	apps       []config.App
 	rollbkErr  error // Rollbacks fails
 	rollbkRuns int   // Rollbacks calls
 }
@@ -103,9 +105,9 @@ func (f *fakeEnv) env() Env {
 			return !f.inactive, f.writeErr
 		},
 		ApplyArgv: []string{"true"},
-		Rollbacks: func() ([]rollback.Plan, error) {
+		Rollbacks: func() ([]rollback.Plan, []config.App, error) {
 			f.rollbkRuns++
-			return f.rollbacks, f.rollbkErr
+			return f.rollbacks, f.apps, f.rollbkErr
 		},
 		RollbackArgv: func(role string) []string { return []string{"cdots", "rollback", role} },
 	}

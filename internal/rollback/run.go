@@ -61,7 +61,7 @@ func (p Plan) steps() []apply.Step {
 		if !p.facts.Chsh {
 			argv[1] = "usermod"
 		}
-		add(kindShell, p.shell, "restore login shell "+p.oldShell, argv, nil)
+		add(KindShell, p.shell, "restore login shell "+p.oldShell, argv, nil)
 	}
 	if len(p.apps) > 0 {
 		steps = append(steps, p.removal(record.KindFlatpak, p.apps))
@@ -82,17 +82,17 @@ func (p Plan) steps() []apply.Step {
 			}
 		}
 		if len(home) > 0 {
-			add(kindPath, s.script, "remove what "+s.script+" created", nil, func(w io.Writer) error { return p.removePaths(home, w) })
+			add(KindPath, s.script, "remove what "+s.script+" created", nil, func(w io.Writer) error { return p.removePaths(home, w) })
 		}
 		if len(system) > 0 {
-			add(kindPath, s.script, "remove what "+s.script+" created outside ~", append([]string{"sudo", "rm", "-rf", "--"}, system...), nil)
+			add(KindPath, s.script, "remove what "+s.script+" created outside ~", append([]string{"sudo", "rm", "-rf", "--"}, system...), nil)
 		}
 	}
 	if len(p.packages) > 0 {
 		steps = append(steps, p.removal(record.KindPackage, p.packages))
 	}
 	if p.after != nil {
-		add(kindRole, p.Role, "update the host file", nil, p.updateHostFile)
+		add(KindRole, p.Role, "update the host file", nil, p.updateHostFile)
 	}
 	return steps
 }
@@ -250,7 +250,7 @@ func (r *runner) step(s apply.Step, run func(apply.Step) (bool, error)) (bool, e
 	retry, err := run(s)
 	if err != nil && !retry {
 		r.hold(kind)
-		if kind != record.KindPackage && kind != record.KindFlatpak && kind != kindPath {
+		if kind != record.KindPackage && kind != record.KindFlatpak && kind != KindPath {
 			return false, err // not undone: its entry stays
 		}
 	}
@@ -302,7 +302,7 @@ func (r *runner) installed(kind string) (map[string]bool, error) {
 func (r *runner) hold(kind string) {
 	name, why := "", ""
 	switch kind {
-	case kindShell:
+	case KindShell:
 		name, why = filepath.Base(r.p.facts.Shell), "it is still your login shell"
 	case record.KindFlatpak, record.KindRuntimes, record.KindRemote:
 		name, why = "flatpak", "not all it installed was removed"
@@ -338,7 +338,7 @@ func (r *runner) drop(s apply.Step) error {
 		if !slices.Contains(slices.Collect(maps.Values(apps)), true) {
 			r.rec.Record.Remove(kind, s.Items[0].Name)
 		}
-	case kindShell:
+	case KindShell:
 		r.rec.Record.Get(record.KindScript, s.Items[0].Name).Shell = ""
 	default: // a path or a role has no entry of its own
 		r.rec.Record.Remove(kind, s.Items[0].Name)

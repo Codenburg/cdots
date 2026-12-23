@@ -16,7 +16,6 @@ import (
 
 	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/plan"
-	"github.com/Codenburg/cdots/internal/rollback"
 )
 
 //go:embed logo.txt
@@ -33,8 +32,17 @@ var (
 	dimStyle    = lipgloss.NewStyle().Foreground(dim)
 	textStyle   = lipgloss.NewStyle().Foreground(text)
 	boldStyle   = lipgloss.NewStyle().Foreground(text).Bold(true)
-	frameStyle  = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(accent).Padding(0, 1)
-	boxStyle    = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(dim).Padding(0, 1)
+
+	// What a rollback does: remove, restore, keep; and the line that says y
+	// does it.
+	red          = lipgloss.Color("#ff7b72")
+	removeStyle  = lipgloss.NewStyle().Foreground(red).Bold(true)
+	restoreStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#e3b341")).Bold(true)
+	keepStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#56d364")).Bold(true)
+	confirmStyle = lipgloss.NewStyle().Foreground(background).Background(red).Bold(true).Padding(0, 2)
+
+	frameStyle = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(accent).Padding(0, 1)
+	boxStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(dim).Padding(0, 1)
 
 	logoText             = strings.TrimRight(logo, "\n")
 	logoWidth, logoLines = lipgloss.Width(logoText), lipgloss.Height(logoText)
@@ -90,8 +98,13 @@ func (m Model) footer() string {
 			bindings = []key.Binding{keys.Up, keys.Down}
 			if m.canRollBack() {
 				confirm := keys.Confirm
-				confirm.SetHelp("y", "roll back "+scopeName(m.rollbacks[m.scope]))
+				confirm.SetHelp("y", "roll back "+scopeName(m.rollbacks[m.scope])+" for real")
 				bindings = append(bindings, confirm)
+			}
+			if len(m.summaries[m.scope].details) > 0 {
+				details := keys.ShowOK
+				details.SetHelp("o", "details")
+				bindings = append(bindings, details)
 			}
 			bindings = append(bindings, scrollKey)
 		}
@@ -414,78 +427,6 @@ func (m Model) profilesHeader(compact bool) string {
 	return strings.TrimRight(head, "\n")
 }
 
-// scopeName is what a rollback covers, as the CLI names it.
-func scopeName(p rollback.Plan) string {
-	if p.Role == "" {
-		return "everything"
-	}
-	return p.Role
-}
-
-// rollbackHeader is the list of scopes and the highlighted one's counts with
-// the y action. Compact is as in profilesHeader.
-func (m Model) rollbackHeader(compact bool) string {
-	width := m.innerWidth()
-	head := titleStyle.Render("Rollback") + "\n"
-	if !compact {
-		head += wrapped("", []string{"Undo what cdots installed and configured: one role, or everything. What was there before cdots is never touched."}, width, dimStyle) + "\n\n"
-	}
-	switch {
-	case m.loading:
-		return head + textStyle.Render("Probing this machine…")
-	case m.rollbackErr != nil:
-		return head + wrapped("✗ ", []string{m.rollbackErr.Error()}, width, boldStyle)
-	case len(m.rollbacks) == 0:
-		return strings.TrimRight(head, "\n")
-	}
-	for i, p := range m.rollbacks {
-		name := p.Role
-		if name == "" {
-			name = "Everything"
-		}
-		if i == m.scope {
-			head += accentStyle.Render("› ") + titleStyle.Render(name) + "\n"
-		} else {
-			head += "  " + textStyle.Render(name) + "\n"
-		}
-	}
-	if !compact {
-		head += "\n"
-	}
-	if !m.canRollBack() {
-		return head + textStyle.Render("There is nothing to undo.")
-	}
-	p := m.rollbacks[m.scope]
-	summary := fmt.Sprintf("%d to remove, %d to restore, %d to keep", len(p.Remove), len(p.Restore), len(p.Keep))
-	button := "[ y: Roll back " + scopeName(p) + " ]"
-	return head + wrapped("", []string{summary + "   " + accentStyle.Render(button)}, width, textStyle)
-}
-
-// rollbackPlanText is the highlighted scope's plan, wrapped to the width:
-// what is removed, restored and kept, each item with its reason.
-func (m Model) rollbackPlanText() string {
-	if len(m.rollbacks) == 0 {
-		return ""
-	}
-	width, p := m.innerWidth(), m.rollbacks[m.scope]
-	var lines []string
-	for _, section := range []struct {
-		title string
-		items []rollback.Item
-		style lipgloss.Style
-	}{{"Remove", p.Remove, textStyle}, {"Restore", p.Restore, textStyle}, {"Keep", p.Keep, dimStyle}} {
-		if len(section.items) == 0 {
-			continue
-		}
-		lines = append(lines, titleStyle.Render(section.title)+" "+dimStyle.Render(fmt.Sprintf("(%d)", len(section.items))))
-		for _, it := range section.items {
-			lines = append(lines, wrapped("  "+accentStyle.Render(fmt.Sprintf("%-8s", it.Kind))+" ", []string{it.Name + " · " + it.Reason}, width, section.style))
-		}
-		lines = append(lines, "")
-	}
-	return strings.Join(append(lines, wrapped("", []string{rollback.AlwaysStays}, width, dimStyle)), "\n")
-}
-
 // minPlanLines is the plan height below which Profiles and Rollback compact
 // their header.
 const minPlanLines = 4
@@ -550,7 +491,13 @@ func (m *Model) refreshPlanView() {
 	m.view.SetHeight(viewHeight)
 	m.cursorLine = [2]int{} // no skippable row: the top
 	if m.screen == screenRollback {
-		m.view.SetContent(m.rollbackPlanText())
+		if len(m.rollbacks) == 0 {
+			m.view.SetContent("")
+			return
+		}
+		text, details := m.summaries[m.scope].text(width, m.showOK)
+		m.view.SetContent(text)
+		m.cursorLine = [2]int{details[0], min(details[1], viewHeight)}
 		return
 	}
 	if m.plan == nil {

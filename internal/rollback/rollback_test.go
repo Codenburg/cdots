@@ -125,6 +125,14 @@ func TestBuild(t *testing.T) {
 			keep:   []string{"package less: came with fish, which stays", "package lib: needed by less"},
 		},
 		{
+			name:    "a script whose package stays, stays, though its files go",
+			entries: []record.Entry{tool("/etc/tool.repo"), {Kind: "package", Name: "tool-browser", For: []string{"tool"}, Explicit: true}},
+			facts: rollback.Facts{Installed: set("tool-browser"), Dependents: map[string][]string{"tool-browser": {"mine"}},
+				Paths: map[string]rollback.Path{"/etc/tool.repo": {Exists: true}}},
+			remove: []string{"path /etc/tool.repo: created by tool"},
+			keep:   []string{"package tool-browser: needed by mine", "script tool: needed by mine"},
+		},
+		{
 			name:    "also when it stays for another reason",
 			entries: []record.Entry{pkg("fish"), pkg("less", "fish")},
 			facts:   rollback.Facts{Shell: "/usr/bin/fish", Installed: set("fish", "less")},
@@ -301,7 +309,7 @@ func TestBuild(t *testing.T) {
 				"/home/u/bin/dangling": {Exists: true, Dest: "/nowhere", Dangling: true},
 				"/etc/tool.repo":       {Exists: true},
 			}},
-			remove: []string{"path ~/.t/versions: created by tool", "path ~/.t/current: created by tool", "path ~/bin/tool: created by tool",
+			remove: []string{"script tool: installed by cdots", "path ~/.t/versions: created by tool", "path ~/.t/current: created by tool", "path ~/bin/tool: created by tool",
 				"path ~/bin/dangling: created by tool", "path /etc/tool.repo: created by tool"},
 			keep: []string{"path ~/bin/mine: yours, it links to /mine/tool"},
 		},
@@ -313,7 +321,7 @@ func TestBuild(t *testing.T) {
 				"/home/u/.t/current":  {Exists: true, Dest: "/mine", Real: "/mine"},
 				"/home/u/bin/tool":    {Exists: true, Dest: "/home/u/.t/current/tool", Real: "/mine/tool"},
 			}},
-			remove: []string{"path ~/.t/versions: created by tool"},
+			remove: []string{"script tool: installed by cdots", "path ~/.t/versions: created by tool"},
 			keep:   []string{"path ~/.t/current: yours, it links to /mine", "path ~/bin/tool: yours, it links to ~/.t/current/tool"},
 		},
 		{
@@ -335,15 +343,15 @@ func TestBuild(t *testing.T) {
 			entries: []record.Entry{pkg("zed")},
 			scope:   rollback.Scope{Role: "develop", Items: keys("package", "zed"), Roles: []string{"desktop", "develop"}},
 			facts:   rollback.Facts{Installed: set("zed")},
-			remove:  []string{"package zed: installed by cdots", "role develop: leaves the host file, so apply does not bring it back"},
+			remove:  []string{"package zed: installed by cdots", "role develop: will be turned off on this machine"},
 		},
 		{
 			name:    "everything: all roles leave it",
 			entries: []record.Entry{pkg("zed")},
 			scope:   rollback.Scope{Roles: []string{"desktop", "develop"}},
 			facts:   rollback.Facts{Installed: set("zed")},
-			remove: []string{"package zed: installed by cdots", "role desktop: leaves the host file, so apply does not bring it back",
-				"role develop: leaves the host file, so apply does not bring it back"},
+			remove: []string{"package zed: installed by cdots", "role desktop: will be turned off on this machine",
+				"role develop: will be turned off on this machine"},
 		},
 		{
 			name:    "a role that is not picked leaves the host file alone",
@@ -358,7 +366,7 @@ func TestBuild(t *testing.T) {
 			scope:   rollback.Scope{Roles: []string{"develop"}, HostErr: errors.New("skip entry matches nothing")},
 			facts:   rollback.Facts{Installed: set("zed")},
 			remove:  []string{"package zed: installed by cdots"},
-			keep:    []string{"role develop: stays in the host file, which would not load without it: skip entry matches nothing"},
+			keep:    []string{"role develop: stays turned on on this machine: the host file would not load without it: skip entry matches nothing"},
 		},
 		{
 			name:  "nothing recorded at all: nothing to undo, the host file included",
@@ -377,6 +385,41 @@ func TestBuild(t *testing.T) {
 			}
 		})
 	}
+}
+
+// S14: a dependency, the runtimes, the remote, a script's paths and packages
+// and local.toml are parts of an item, wherever they end up; the script itself
+// is an item, when something of it goes.
+func TestBuild_Parts(t *testing.T) {
+	entries := []record.Entry{pkg("zed"), pkg("ada", "zed"), pkg("nodejs", "zed"), had("package", "git"), app("org.a"),
+		{Kind: "remote", Name: "flathub"}, {Kind: "runtimes", Name: "runtimes"},
+		{Kind: "script", Name: "fnm", Paths: []string{"/home/u/.fnm", "/home/u/mine"}},
+		{Kind: "script", Name: "brave"}, {Kind: "package", Name: "brave-browser", For: []string{"brave"}, Explicit: true},
+		{Kind: "script", Name: "kept"}, pkg("lib", "kept"),
+		{Kind: "script", Name: "fish-shell", Shell: "/bin/bash"},
+		{Kind: "link", Name: "~/.vimrc", Backup: backup}, {Kind: "file", Name: "~/" + display.Target, Backup: backup}}
+	f := rollback.Facts{Home: "/home/u", Shell: "/usr/bin/fish", Shells: set("/bin/bash"),
+		Installed: set("zed", "ada", "nodejs", "git", "brave-browser", "lib"), Explicit: set("nodejs", "brave-browser"),
+		Dependents: map[string][]string{"lib": {"mine"}},
+		Flatpak:    true, Flathub: true, Runtimes: true, Apps: []probe.App{{ID: "org.a", User: true}},
+		Paths:   map[string]rollback.Path{"/home/u/.fnm": {Exists: true}, "/home/u/mine": {Exists: true, Dest: "/mine", Real: "/mine"}},
+		Targets: map[string]rollback.Target{"~/.vimrc": {Ours: true, Original: true}, "~/" + display.Target: {Ours: true, Original: true}}}
+	p := rollback.Build(&record.Record{Entries: entries}, rollback.Scope{Roles: []string{"develop"}}, f)
+	names := func(items []rollback.Item, part bool) []string {
+		var out []string
+		for _, it := range items {
+			if it.Part == part {
+				out = append(out, it.Kind+" "+it.Name)
+			}
+		}
+		return out
+	}
+	equal(t, "removed items", names(p.Remove, false), []string{"package zed", "flatpak org.a", "script fnm", "script brave", "role develop"})
+	equal(t, "removed parts", names(p.Remove, true), []string{"package ada", "package brave-browser", "runtimes Flatpak runtimes", "remote flathub", "path ~/.fnm"})
+	equal(t, "restored items", names(p.Restore, false), []string{"link ~/.vimrc", "shell /bin/bash"})
+	equal(t, "restored parts", names(p.Restore, true), []string{"file ~/" + display.Target})
+	equal(t, "kept items", names(p.Keep, false), []string{"package git"})
+	equal(t, "kept parts", names(p.Keep, true), []string{"package nodejs", "package lib", "path ~/mine"})
 }
 
 // S7: the committed record of moby-dick against what the machine has now.

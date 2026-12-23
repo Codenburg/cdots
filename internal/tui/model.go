@@ -12,6 +12,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/rollback"
@@ -60,7 +61,7 @@ type Env struct {
 	Display        func() DisplayInfo                                     // reads the current and suggested display size
 	SaveDisplay    func(name string) error                                // writes display to the host file
 	WriteDisplay   func() (active bool, err error)                        // writes Alacritty's local.toml where alacritty.toml is linked
-	Rollbacks      func() ([]rollback.Plan, error)                        // probes and plans every rollback: everything first, then each recorded role
+	Rollbacks      func() ([]rollback.Plan, []config.App, error)          // probes and plans every rollback: everything first, then each recorded role; and how to show the items
 	RollbackArgv   func(role string) []string                             // the `cdots rollback` command to run ("" is everything)
 }
 
@@ -115,6 +116,7 @@ type (
 	rollbackMsg struct {
 		gen   int // the openRollback call it answers
 		plans []rollback.Plan
+		apps  []config.App
 		err   error
 	}
 	applyDoneMsg struct {
@@ -155,7 +157,7 @@ type Model struct {
 	menu int // main menu cursor
 
 	cursor     int             // profiles cursor
-	showOK     bool            // profiles: expand the already-in-place lists
+	showOK     bool            // profiles: expand the already-in-place lists; rollback: the internals
 	selected   map[string]bool // profiles selection (the draft)
 	planner    Planner         // profiles: plans from what was read on open
 	loadErr    error           // profiles: reading on open failed
@@ -179,12 +181,13 @@ type Model struct {
 
 	skips      map[string]bool // apply: skippable item names left out
 	skipCursor int             // apply: index into skippable()
-	cursorLine [2]int          // apply: first line and height of the cursor's row in the viewport
+	cursorLine [2]int          // apply: first line and height of the cursor's row in the viewport; rollback: of the internals
 
 	display       DisplayInfo // display: what it starts from
 	displayCursor int         // display: index into display.Sizes
 
 	rollbacks   []rollback.Plan // rollback: every scope's plan, none while loading
+	summaries   []summary       // rollback: what each plan means
 	scope       int             // rollback: index into rollbacks
 	rollbackErr error
 }
@@ -254,7 +257,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.rollbackErr = msg.err
 		if msg.err == nil {
-			m.rollbacks = msg.plans
+			m.rollbacks, m.summaries = msg.plans, make([]summary, len(msg.plans))
+			for i, p := range msg.plans {
+				m.summaries[i] = summarize(p, msg.apps)
+			}
 			m.scope = min(1, max(len(m.rollbacks)-1, 0)) // the first role, when there is one
 		}
 		m.refreshPlanView()
@@ -513,12 +519,13 @@ func (m Model) openRollback() (Model, tea.Cmd) {
 	m.status = ""
 	m.loading = true
 	m.gen++
-	m.rollbacks, m.scope, m.rollbackErr = nil, 0, nil
+	m.showOK = false
+	m.rollbacks, m.summaries, m.scope, m.rollbackErr = nil, nil, 0, nil
 	m.refreshPlanView()
 	plansFn, gen := m.env.Rollbacks, m.gen
 	return m, func() tea.Msg {
-		plans, err := plansFn()
-		return rollbackMsg{gen: gen, plans: plans, err: err}
+		plans, apps, err := plansFn()
+		return rollbackMsg{gen: gen, plans: plans, apps: apps, err: err}
 	}
 }
 
@@ -542,6 +549,12 @@ func (m Model) updateRollback(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.moveScope(-1)
 	case key.Matches(msg, keys.Down):
 		m.moveScope(+1)
+	case key.Matches(msg, keys.ShowOK):
+		m.showOK = !m.showOK
+		m.refreshPlanView()
+		if m.showOK {
+			m.showCursor()
+		}
 	case key.Matches(msg, keys.Confirm):
 		if !m.canRollBack() {
 			return m, nil
@@ -699,7 +712,7 @@ func (m Model) applyArgv() []string {
 	return argv
 }
 
-// showCursor scrolls the plan viewport so the cursor's row is visible.
+// showCursor scrolls the plan viewport so what cursorLine says is visible.
 func (m *Model) showCursor() {
 	top, height := m.cursorLine[0], m.cursorLine[1]
 	switch {

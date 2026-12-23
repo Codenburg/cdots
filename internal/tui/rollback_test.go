@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -13,11 +14,13 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/Codenburg/cdots/internal/config"
 	"github.com/Codenburg/cdots/internal/rollback"
 )
 
 var (
 	keyY      = tea.KeyPressMsg{Code: 'y', Text: "y"}
+	keyO      = tea.KeyPressMsg{Code: 'o', Text: "o"}
 	keyPgDown = tea.KeyPressMsg{Code: tea.KeyPgDown}
 )
 
@@ -25,15 +28,87 @@ var (
 // undo.
 func rollbackEnv() *fakeEnv {
 	zed := rollback.Item{Kind: "package", Name: "zed", Reason: "installed by cdots"}
-	local := rollback.Item{Kind: "file", Name: "~/.config/alacritty/local.toml", Reason: "written by cdots, nothing was there before"}
+	local := rollback.Item{Kind: "file", Name: "~/.config/alacritty/local.toml", Reason: "written by cdots, nothing was there before", Part: true}
 	fish := rollback.Item{Kind: "link", Name: "~/.config/fish/config.fish", Reason: "your original, from backup/20261209-172433"}
 	git := rollback.Item{Kind: "package", Name: "git", Reason: "there before cdots"}
 	send := rollback.Item{Kind: "package", Name: "localsend", Reason: "there before cdots"}
-	return &fakeEnv{rollbacks: []rollback.Plan{
+	return &fakeEnv{apps: apps, rollbacks: []rollback.Plan{
 		{Host: "box", Remove: []rollback.Item{zed, local}, Restore: []rollback.Item{fish}, Keep: []rollback.Item{git, send}},
 		{Host: "box", Role: "desktop", Remove: []rollback.Item{local}, Restore: []rollback.Item{fish}, Keep: []rollback.Item{send}},
 		{Host: "box", Role: "develop", Keep: []rollback.Item{git}},
 	}}
+}
+
+// apps names what the fixtures hold, in display order.
+var apps = []config.App{
+	{ID: "brave-bin", Name: "Brave", About: "web browser"},
+	{ID: "org.telegram.desktop", Name: "Telegram", About: "chat"},
+	{ID: "localsend", Name: "LocalSend", About: "sends files to nearby devices"},
+	{ID: "org.localsend.localsend_app", Name: "LocalSend", About: "sends files to nearby devices"},
+	{ID: "zed", Name: "Zed", About: "code editor"},
+	{ID: "git", Name: "Git", About: "keeps the history of code"},
+	{ID: "flatpak", Name: "Flatpak", About: "support for Flatpak apps", Internal: true},
+	{ID: "~/.config/alacritty/alacritty.toml", Name: "Alacritty", About: "look and keys of the terminal"},
+	{ID: "~/.config/fish/config.fish", Name: "Fish", About: "how the command line starts"},
+}
+
+// item and part are plan items; a kind and a name are enough for most tests.
+func item(kind, name, reason string) rollback.Item {
+	return rollback.Item{Kind: kind, Name: name, Reason: reason}
+}
+
+func part(kind, name, reason string) rollback.Item {
+	return rollback.Item{Kind: kind, Name: name, Reason: reason, Part: true}
+}
+
+// removed are Remove items cdots installed.
+func removed(kind string, names ...string) []rollback.Item {
+	var items []rollback.Item
+	for _, name := range names {
+		items = append(items, item(kind, name, "installed by cdots"))
+	}
+	return items
+}
+
+const original = "your original, from backup/20261209-172433"
+
+var (
+	alacritty = item("link", "~/.config/alacritty/alacritty.toml", original)
+	fishLink  = item("link", "~/.config/fish/config.fish", original)
+	roleOff   = item("role", "desktop", "will be turned off on this machine")
+)
+
+// richPlan has something in every section.
+func richPlan() rollback.Plan {
+	return rollback.Plan{Host: "box", Role: "desktop",
+		Remove: slices.Concat(removed("package", "zed", "htop", "flatpak", "brave-bin"), removed("flatpak", "org.telegram.desktop"), []rollback.Item{
+			part("package", "ada", "came with zed"),
+			part("runtimes", "Flatpak runtimes", "the unused ones, they came with the apps"),
+			part("remote", "flathub", "added by cdots"),
+			part("file", "~/.config/alacritty/local.toml", "written by cdots, nothing was there before"),
+			item("link", "~/.config/fish/config.fish", "linked by cdots, nothing was there before"), roleOff}),
+		Restore: []rollback.Item{alacritty, item("shell", "/bin/bash", "your login shell before cdots")},
+		Keep: []rollback.Item{item("package", "git", rollback.ThereBefore), item("flatpak", "org.localsend.localsend_app", rollback.ThereBefore),
+			item("package", "localsend", rollback.ThereBefore), item("script", "fnm", rollback.NoRecord),
+			item("package", "brave-beta", "needed by goverlay"), part("package", "ostree", "needed by mine")}}
+}
+
+// openedOn opens Rollback on the plans in a terminal of width x height, on the
+// first role when there is one.
+func openedOn(t *testing.T, width, height int, plans ...rollback.Plan) Model {
+	t.Helper()
+	m := openedRollback(t, &fakeEnv{apps: apps, rollbacks: plans})
+	m, _ = send(t, m, tea.WindowSizeMsg{Width: width, Height: height})
+	return m
+}
+
+// summaryText is all the highlighted plan shows, scrolled out or not.
+func summaryText(m Model) string {
+	lines := strings.Split(ansi.Strip(m.view.GetContent()), "\n")
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(l, " ")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // openedRollback opens Rollback and delivers its plans.
@@ -135,7 +210,7 @@ func TestRollbackMove(t *testing.T) {
 	m := openedRollback(t, f)
 	m, _ = send(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	content := func() string { return ansi.Strip(m.view.GetContent()) }
-	if strings.Contains(content(), "zed") || !strings.Contains(content(), "Remove (1)") {
+	if strings.Contains(content(), "Zed") || !strings.Contains(content(), "1 setting goes back") {
 		t.Fatalf("desktop plan:\n%s", content())
 	}
 	m, _ = send(t, m, keyPgDown)
@@ -143,7 +218,7 @@ func TestRollbackMove(t *testing.T) {
 		t.Fatal("pgdown did not scroll the plan")
 	}
 	m, _ = send(t, m, keyUp)
-	if m.scope != 0 || m.view.YOffset() != 0 || !strings.Contains(content(), "zed") {
+	if m.scope != 0 || m.view.YOffset() != 0 || !strings.Contains(content(), "Zed") {
 		t.Fatalf("up: scope = %d offset = %d, want everything from its top:\n%s", m.scope, m.view.YOffset(), content())
 	}
 	if m, _ = send(t, m, keyUp); m.scope != 0 {
@@ -152,7 +227,7 @@ func TestRollbackMove(t *testing.T) {
 	for range 4 {
 		m, _ = send(t, m, keyDown)
 	}
-	if m.scope != 2 || strings.Contains(content(), "Remove") {
+	if m.scope != 2 || strings.Contains(content(), "goes back") || !strings.Contains(content(), "Git") {
 		t.Fatalf("down at bottom: scope = %d, want 2 and its plan:\n%s", m.scope, content())
 	}
 	if f.rollbkRuns != 1 {
@@ -285,57 +360,258 @@ func TestRollbackLoadError(t *testing.T) {
 	}
 }
 
-// S4: the screen lists the scopes and shows what is removed, restored and
-// kept, with counts and reasons, what always stays, and its keys.
-func TestRollbackView(t *testing.T) {
-	m := openedRollback(t, rollbackEnv())
-	for _, size := range []tea.WindowSizeMsg{{Width: 100, Height: 40}, {Width: 80, Height: 24}, {Width: 40, Height: 16}} {
-		m, _ = send(t, m, size)
-		view := ansi.Strip(m.View().Content)
-		if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
-			t.Errorf("view is %dx%d on %dx%d", w, h, size.Width, size.Height)
-		}
-		for _, want := range []string{"Rollback Everything › desktop develop", "y roll back desktop", "Remove (1)"} {
-			if size.Height > 16 {
-				want = strings.Replace(want, "Rollback E", "never touched. E", 1)
+// S11: each option says in one line what it means.
+func TestRollbackOptionLine(t *testing.T) {
+	everything := func(p rollback.Plan) rollback.Plan { p.Role = ""; return p }
+	tests := []struct {
+		name string
+		plan rollback.Plan
+		want string
+	}{
+		{"everything", everything(richPlan()), "Everything   Back to how this machine was before cdots: 4 apps and tools go, 3 settings go back."},
+		{"everything, one of each", rollback.Plan{Remove: removed("package", "zed"), Restore: []rollback.Item{fishLink}},
+			"Everything   Back to how this machine was before cdots: 1 app goes, 1 setting goes back."},
+		{"everything, only roles", rollback.Plan{Remove: []rollback.Item{roleOff}},
+			"Everything   Back to how this machine was before cdots: no app or setting changes."},
+		{"everything, nothing", rollback.Plan{Keep: []rollback.Item{item("package", "git", rollback.ThereBefore)}}, "Everything   There is nothing to undo."},
+		{"nothing", rollback.Plan{Role: "develop"}, "develop   There is nothing to undo."},
+		{"many apps", rollback.Plan{Role: "desktop", Remove: removed("package", "one", "two", "zed", "brave-bin", "org.telegram.desktop"), Restore: []rollback.Item{alacritty}},
+			"desktop   Brave, Telegram, Zed and 2 more go; Alacritty goes back to your settings."},
+		{"three apps", rollback.Plan{Role: "desktop", Remove: removed("package", "one", "zed", "brave-bin")}, "desktop   Brave, Zed and one go."},
+		{"one app", rollback.Plan{Role: "develop", Remove: append(removed("package", "zed"), part("package", "ada", "came with zed"))}, "develop   Zed goes."},
+		{"only settings", rollback.Plan{Role: "develop", Restore: []rollback.Item{fishLink, alacritty}}, "develop   Alacritty and Fish go back to your settings."},
+		{"settings you had none of, and the login shell", rollback.Plan{Role: "develop", Remove: []rollback.Item{fishLink},
+			Restore: []rollback.Item{item("shell", "/bin/bash", "your login shell before cdots")}},
+			"develop   Fish goes back to its default; your login shell goes back to bash."},
+		{"only defaults", rollback.Plan{Role: "develop", Remove: []rollback.Item{fishLink, alacritty}}, "develop   Alacritty and Fish go back to their defaults."},
+		{"only the login shell", rollback.Plan{Role: "develop", Restore: []rollback.Item{item("shell", "/bin/bash", "")}}, "develop   Your login shell goes back to bash."},
+		{"only turned off", rollback.Plan{Role: "desktop", Remove: []rollback.Item{roleOff}}, "desktop   No app or setting changes."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.plan.Host = "box"
+			view := ansi.Strip(openedOn(t, 140, 40, tt.plan).View().Content)
+			if !strings.Contains(view, "› "+tt.want+" ") {
+				t.Errorf("view misses %q:\n%s", tt.want, view)
 			}
-			if !strings.Contains(unwrapped(view), want) {
-				t.Errorf("%dx%d misses %q", size.Width, size.Height, want)
+		})
+	}
+}
+
+// S12 S13 S15 S16: the result in plain words: what goes, by its real name and
+// in the order of apps.toml, what goes back, what stays, and what is turned off.
+func TestRollbackSummary(t *testing.T) {
+	want := `− You lose 4 apps and tools
+    Brave        web browser
+    Telegram     chat
+    Zed          code editor
+    htop
+← 3 settings go back to how they were
+    Alacritty    look and keys of the terminal
+    Fish         back to its default, you had none
+    Login shell  back to bash
+✓ 2 apps and tools stay, you had them before cdots
+    LocalSend, Git
+✓ 1 app stays, cdots has no record of installing it
+    fnm
+    Your files, app data and app settings stay too, and so do system upgrades.
+! Stays although cdots installed it
+    brave-beta   needed by goverlay
+
+desktop will be turned off on this machine. To get it back, turn it on in Profiles.
+▸ 5 internal parts go too: dependencies and Flatpak support   (o shows them)`
+	if got := summaryText(openedOn(t, 110, 50, richPlan())); got != want {
+		t.Errorf("summary =\n%s\nwant\n%s", got, want)
+	}
+
+	for _, tt := range []struct {
+		name string
+		plan rollback.Plan
+		want string
+	}{
+		{"nothing to say but what always stays", rollback.Plan{}, "✓ Your files, app data and app settings stay, and so do system upgrades."},
+		{"one of each", rollback.Plan{Remove: removed("package", "zed"), Restore: []rollback.Item{fishLink}, Keep: []rollback.Item{item("package", "git", rollback.ThereBefore)}},
+			`− You lose 1 app
+    Zed   code editor
+← 1 setting goes back to how it was
+    Fish  how the command line starts
+✓ 1 app stays, you had it before cdots
+    Git
+    Your files, app data and app settings stay too, and so do system upgrades.`},
+		{"several roles", rollback.Plan{Remove: []rollback.Item{item("role", "desktop", ""), item("role", "develop", "")}},
+			`✓ Your files, app data and app settings stay, and so do system upgrades.
+
+desktop and develop will be turned off on this machine. To get them back, turn them on in Profiles.`},
+		{"kept for a technical reason", rollback.Plan{Keep: []rollback.Item{
+			item("link", "~/.config/alacritty/alacritty.toml", "your original is no longer in backup/x"),
+			item("link", "~/.config/fish/config.fish", "yours, you replaced the cdots link"),
+			item("shell", "/usr/bin/fish", "you changed it after cdots did"),
+			item("role", "desktop", "stays turned on on this machine: the host file would not load without it: x"),
+		}}, `✓ Your files, app data and app settings stay, and so do system upgrades.
+! Stays although cdots installed it
+    Alacritty settings  could not go back, o shows why
+    Fish settings       yours, you changed them
+    Login shell         you changed it after cdots did
+
+desktop stays turned on on this machine, o shows why.
+▸ More details   (o shows them)`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := summaryText(openedOn(t, 110, 50, tt.plan)); got != tt.want {
+				t.Errorf("summary =\n%s\nwant\n%s", got, tt.want)
 			}
+		})
+	}
+}
+
+// S14: o expands the internals, with what stays marked, and they stay that way
+// while moving; opening the screen again starts collapsed.
+func TestRollbackDetails(t *testing.T) {
+	everything := richPlan()
+	everything.Role = ""
+	m := openedOn(t, 110, 50, everything, richPlan())
+	if view := unwrapped(ansi.Strip(m.View().Content)); strings.Contains(view, "ostree") || !strings.Contains(view, "o details") {
+		t.Fatalf("collapsed:\n%s", view)
+	}
+	want := `▾ 5 internal parts go too: dependencies and Flatpak support   (o hides them)
+    package   flatpak                         installed by cdots
+    package   ada                             came with zed
+    runtimes  Flatpak runtimes                the unused ones, they came with the apps
+    remote    flathub                         added by cdots
+    file      ~/.config/alacritty/local.toml  written by cdots, nothing was there before
+    package   ostree                          stays: needed by mine`
+	m, _ = send(t, m, keyO)
+	for _, step := range []tea.KeyPressMsg{keyUp, keyDown} {
+		if got := summaryText(m); !strings.HasSuffix(got, "\n"+want) {
+			t.Errorf("expanded:\n%s\nwant at the end\n%s", got, want)
 		}
-		flat := func(s string) string { return strings.Join(strings.Fields(s), "") }
-		var cli strings.Builder
-		if err := rollback.Render(&cli, m.rollbacks[m.scope]); err != nil {
-			t.Fatal(err)
+		m, _ = send(t, m, step)
+	}
+	m, _ = send(t, m, keyO)
+	if got := summaryText(m); strings.Contains(got, "ostree") || !strings.HasSuffix(got, "(o shows them)") {
+		t.Errorf("collapsed again:\n%s", got)
+	}
+
+	m, _ = send(t, m, keyO)
+	m, _ = send(t, m, keyEsc)
+	m, cmd := send(t, m, keyR)
+	if m, _ = send(t, m, rollbackPlans(t, cmd)); m.showOK {
+		t.Error("opened again: still expanded")
+	}
+
+	// On a short terminal o also brings the details into view.
+	m, _ = send(t, openedOn(t, 80, 24, everything, richPlan()), keyO)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "stays: needed by mine") {
+		t.Errorf("80x24, expanded:\n%s", view)
+	}
+	// Nothing collapsed: no key for it.
+	m = openedOn(t, 110, 50, rollback.Plan{Remove: removed("package", "zed")})
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "o details") || strings.Contains(view, "▸") {
+		t.Errorf("no internals:\n%s", view)
+	}
+}
+
+// S15: none of cdots' own words, nor a path, until the details are expanded.
+func TestRollbackPlainWords(t *testing.T) {
+	technical := regexp.MustCompile(`(?i)host file|\b(packages?|links?|dotfiles?|runtimes?|remotes?)\b|/bin|~/|backup/`)
+	for _, items := range [][]rollback.Item{nil, {
+		item("link", "~/.config/fish/config.fish", "yours, it links to ~/mine/config.fish"),
+		item("link", "~/.config/alacritty/alacritty.toml", "cannot be inspected: lstat /home/u: permission denied"),
+		item("shell", "/usr/bin/fish", "your old one, /bin/bash, is no longer there"),
+		item("role", "desktop", "stays turned on on this machine: the host file would not load without it: /repo/x.toml"),
+	}} {
+		p := richPlan()
+		p.Keep = append(p.Keep, items...)
+		m := openedOn(t, 140, 60, p)
+		if words := technical.FindAllString(ansi.Strip(m.View().Content), -1); words != nil {
+			t.Errorf("the screen says %q:\n%s", words, ansi.Strip(m.View().Content))
 		}
-		lines := strings.Split(strings.TrimSpace(cli.String()), "\n")
-		for _, want := range []string{
-			"Remove (1)", "file ~/.config/alacritty/local.toml · written by cdots, nothing was there before",
-			"Restore (1)", "link ~/.config/fish/config.fish · your original, from backup/20261209-172433",
-			"Keep (1)", "package localsend · there before cdots",
-			lines[len(lines)-1], // the CLI's line about what always stays
-		} {
-			if content := ansi.Strip(m.view.GetContent()); !strings.Contains(flat(content), flat(want)) {
-				t.Errorf("%dx%d: plan misses %q:\n%s", size.Width, size.Height, want, content)
+		m, _ = send(t, m, keyO)
+		for _, it := range items {
+			if view := strings.ReplaceAll(unwrapped(ansi.Strip(m.View().Content)), " ·", ""); !strings.Contains(view, it.Name+" stays") || !strings.Contains(view, it.Reason) {
+				t.Errorf("the details miss %q:\n%s", it.Reason, view)
 			}
-		}
-		for range 9 {
-			m, _ = send(t, m, keyPgDown)
-		}
-		if view := ansi.Strip(m.View().Content); !strings.Contains(view, "stay.") {
-			t.Errorf("%dx%d: pgdown does not reach the end:\n%s", size.Width, size.Height, view)
-		}
-		for range 9 {
-			m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
 		}
 	}
-	m, _ = send(t, m, tea.WindowSizeMsg{Width: 100, Height: 40})
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "1 to remove, 1 to restore, 1 to keep   [ y: Roll back desktop ]") || !strings.Contains(view, "pgup/pgdn scroll • esc back • q quit") {
-		t.Errorf("view:\n%s", view)
+}
+
+// S16: one line says that y does it for real, only when there is something to
+// undo; remove, restore and keep have their own glyph and color.
+func TestRollbackConfirmLine(t *testing.T) {
+	everything := richPlan()
+	everything.Role = ""
+	m := openedOn(t, 110, 50, everything, richPlan(), rollback.Plan{Role: "develop"})
+	for _, tt := range []struct {
+		move tea.KeyPressMsg
+		name string // what y rolls back; empty: nothing
+	}{{keyR, "desktop"}, {keyUp, "everything"}, {keyDown, "desktop"}, {keyDown, ""}} {
+		m, _ = send(t, m, tt.move)
+		view := ansi.Strip(m.View().Content)
+		if tt.name == "" {
+			for _, not := range []string{"for real", "press y", "y roll back"} {
+				if strings.Contains(view, not) {
+					t.Errorf("nothing to undo, but the screen says %q:\n%s", not, view)
+				}
+			}
+			continue
+		}
+		for _, want := range []string{"Rollback   Nothing changes until you press y.", "  y  Roll back " + tt.name + " for real. It starts right away.", "• y roll back " + tt.name + " for real •"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("view misses %q:\n%s", want, view)
+			}
+		}
 	}
 	m, _ = send(t, m, keyUp)
-	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "[ y: Roll back everything ]") || !strings.Contains(view, "y roll back everything") {
-		t.Errorf("everything:\n%s", view)
+	for glyph, style := range map[string]lipgloss.Style{"−": removeStyle, "←": restoreStyle, "✓": keepStyle, "!": keepStyle} {
+		if lipgloss.Width(glyph) != 1 {
+			t.Errorf("%s is not one cell wide", glyph)
+		}
+		before, _, found := strings.Cut(m.view.GetContent(), glyph+" ")
+		if color := style.Render("x"); !found || !strings.HasSuffix(before, color[:strings.Index(color, "x")]) {
+			t.Errorf("%s is not in its color", glyph)
+		}
+	}
+	if removeStyle.GetForeground() == restoreStyle.GetForeground() || restoreStyle.GetForeground() == keepStyle.GetForeground() || removeStyle.GetForeground() == keepStyle.GetForeground() {
+		t.Error("remove, restore and keep share a color")
+	}
+}
+
+// The screen fits any terminal, scrolls to its end and keeps the y line and
+// the options in view; a short one drops the intro.
+func TestRollbackView(t *testing.T) {
+	everything := richPlan()
+	everything.Role = ""
+	m := openedOn(t, 100, 40, everything, richPlan(), rollback.Plan{Role: "develop"})
+	m, _ = send(t, m, keyO)
+	for _, size := range []tea.WindowSizeMsg{{Width: 100, Height: 40}, {Width: 80, Height: 24}, {Width: 50, Height: 40}, {Width: 50, Height: 24}, {Width: 40, Height: 30}} {
+		for _, k := range []tea.KeyPressMsg{keyUp, keyDown} {
+			m, _ = send(t, m, k)
+			m, _ = send(t, m, size)
+			for range 30 {
+				m, _ = send(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
+			}
+			view := ansi.Strip(m.View().Content)
+			if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
+				t.Errorf("view is %dx%d on %dx%d", w, h, size.Width, size.Height)
+			}
+			if w := lipgloss.Width(m.view.GetContent()); w > size.Width-4 {
+				t.Errorf("%dx%d: the summary is %d wide", size.Width, size.Height, w)
+			}
+			for _, want := range []string{"Everything Back to", "desktop Brave,", "develop There is", "for real. It starts right away.", "You lose 4"} {
+				if !strings.Contains(unwrapped(view), want) {
+					t.Errorf("%dx%d misses %q:\n%s", size.Width, size.Height, want, view)
+				}
+			}
+			if intro := strings.Contains(unwrapped(view), "Nothing changes until"); intro != (size.Height == 40 || size.Width == 80) {
+				t.Errorf("%dx%d: intro = %v:\n%s", size.Width, size.Height, intro, view)
+			}
+			for range 30 {
+				m, _ = send(t, m, keyPgDown)
+			}
+			if view := unwrapped(ansi.Strip(m.View().Content)); !strings.Contains(view, "needed by mine") {
+				t.Errorf("%dx%d: pgdown does not reach the end:\n%s", size.Width, size.Height, view)
+			}
+		}
 	}
 }
 

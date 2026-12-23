@@ -1,0 +1,54 @@
+# How the Rollback screen shows each item: its real name and, in a few plain
+# words, what it is. Every package, Flatpak, AUR package and script of
+# config/*.toml and config/roles/*.toml, and every file under home/ (as
+# "~/..."), needs a line here, whatever its name on each distro.
+# This order is the display order: everyday apps first, then tools.
+# internal = true: support for other items; the screen only counts it.
+
+# Everyday apps
+brave-bin                       = { name = "Brave", about = "web browser" }
+brave                           = { name = "Brave", about = "web browser" }
+"org.telegram.desktop"          = { name = "Telegram", about = "chat" }
+"com.rtosta.zapzap"             = { name = "ZapZap", about = "WhatsApp" }
+alacritty                       = { name = "Alacritty", about = "terminal" }
+keepassxc                       = { name = "KeePassXC", about = "password manager" }
+localsend                       = { name = "LocalSend", about = "sends files to nearby devices" }
+"org.localsend.localsend_app"   = { name = "LocalSend", about = "sends files to nearby devices" }
+obsidian                        = { name = "Obsidian", about = "notes" }
+"md.obsidian.Obsidian"          = { name = "Obsidian", about = "notes" }
+"com.github.tchx84.Flatseal"    = { name = "Flatseal", about = "permissions of Flatpak apps" }
+zed                             = { name = "Zed", about = "code editor" }
+balena-etcher                   = { name = "balenaEtcher", about = "writes system images to USB drives" }
+etcher                          = { name = "balenaEtcher", about = "writes system images to USB drives" }
+
+# Tools
+ttf-jetbrains-mono-nerd         = { name = "JetBrains Mono Nerd Font", about = "font of the terminal" }
+nerd-font                       = { name = "JetBrains Mono Nerd Font", about = "font of the terminal" }
+herdr                           = { name = "Herdr", about = "runs terminals and AI assistants" }
+gentle-shell                    = { name = "Gentle Shell", about = "AI assistant for coding" }
+gentle-ai                       = { name = "Gentle AI", about = "sets up AI assistants for coding" }
+codegraph                       = { name = "CodeGraph", about = "helps AI assistants understand code" }
+github-cli                      = { name = "GitHub CLI", about = "GitHub from the terminal" }
+gh                              = { name = "GitHub CLI", about = "GitHub from the terminal" }
+git                             = { name = "Git", about = "keeps the history of code" }
+go                              = { name = "Go", about = "programming language" }
+golang                          = { name = "Go", about = "programming language" }
+golang-go                       = { name = "Go", about = "programming language" }
+python                          = { name = "Python", about = "programming language" }
+python3                         = { name = "Python", about = "programming language" }
+node                            = { name = "Node.js", about = "runs JavaScript programs" }
+fnm                             = { name = "fnm", about = "installs versions of Node.js" }
+fish                            = { name = "Fish", about = "command line of the terminal" }
+flashrom                        = { name = "flashrom", about = "reads and writes BIOS chips" }
+curl                            = { name = "curl", about = "downloads from the terminal" }
+unzip                           = { name = "unzip", about = "opens .zip files" }
+paru                            = { name = "paru", about = "installs community apps (AUR)" }
+
+# Internals
+flatpak                         = { name = "Flatpak", about = "support for Flatpak apps", internal = true }
+fish-shell                      = { name = "Fish as login shell", about = "opens the terminal with Fish", internal = true }
+
+# Settings: the app they belong to, and what they are
+"~/.config/alacritty/alacritty.toml" = { name = "Alacritty", about = "look and keys of the terminal" }
+"~/.config/fish/config.fish"         = { name = "Fish", about = "how the command line starts" }
+"~/.config/fish/conf.d/fnm.fish"     = { name = "fnm", about = "makes Node.js available in the terminal" }

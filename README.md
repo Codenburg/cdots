@@ -175,9 +175,14 @@ every screen returns to it with the result in its status line.
   installation writes it); when the write fails it says the size was saved
   and why the file was not written. `esc` cancels.
 - **Rollback** (`r`): lists Everything and each role cdots recorded something
-  of, with the cursor on the first role, and shows the highlighted one's plan:
-  what it removes, restores and keeps, each item with its reason
-  (`pgup`/`pgdn` scroll). All are planned once, when the screen opens. `y`
+  of, with the cursor on the first role, and says in one line what each means
+  for you. Below, the highlighted one in plain words: the apps you lose, the
+  settings that go back to how they were, what stays, and the role that is
+  turned off (`pgup`/`pgdn` scroll). Items show by the names in
+  [`config/apps.toml`](#app-names). Dependencies, Flatpak support and other
+  internals are one counted line; `o` shows or hides them, each with its
+  reason. All are planned once, when the screen opens. A line above the
+  summary says that `y` does it for real: only `y`
   confirms (`enter` does not, so a double `enter` cannot remove software):
   it suspends the TUI and runs `cdots rollback [ROLE] --yes --dir <repo>` in
   the normal terminal; press Enter afterwards to return to the menu, which
@@ -200,6 +205,7 @@ config/cachyos.toml            per distro: names/sources that differ,
 config/fedora.toml               top level for base, [<role>] tables per role
 config/mint.toml
 config/hosts/<hostname>.toml   per host, optional: picks the roles
+config/apps.toml               name and description of each item (Rollback screen)
 config/installed/<hostname>.json  what an apply from before the install record
                                installed there (see Rollback)
 scripts/<name>[.<distro>].sh   software that doesn't come from a repo
@@ -273,6 +279,25 @@ Rules:
   `base`), a distro `[table]` that isn't a role, a `skip` entry that matches
   nothing, a non-empty `aur` list on Fedora or Mint, and a listed script with
   no file.
+
+### App names
+
+`config/apps.toml` says how the TUI's Rollback screen shows each item: one
+line with its real name and a few plain words on what it is.
+
+```toml
+"org.telegram.desktop" = { name = "Telegram", about = "chat" }
+flatpak = { name = "Flatpak", about = "support for Flatpak apps", internal = true }
+"~/.config/fish/config.fish" = { name = "Fish", about = "how the command line starts" }
+```
+
+Adding software or a dotfile means adding its line here: a test checks that
+every package, Flatpak, AUR package and script of `config/*.toml` and
+`config/roles/*.toml`, on every distro, and every file under `home/` (as
+`~/...`) has one. The file's order is the display order: everyday apps first,
+then tools. `internal = true` is for support other items need; the screen only
+counts it. Unknown keys are errors. An item without a line, for example one
+only a host file lists, shows its raw name.
 
 ## Scripts
 
@@ -415,7 +440,8 @@ Undoes what cdots installed and configured, going by the record `apply` keeps
 one role, or everything without `ROLE`. It prints the plan, each item with its
 reason, and asks once; only `y` or `yes` goes on, anything else changes
 nothing and exits 1. `--dry-run` only prints the plan, `--yes` does not ask.
-The [TUI](#tui)'s Rollback screen shows the same plans and runs this command.
+The [TUI](#tui)'s Rollback screen sums up the same plans in plain words and runs
+this command.
 With nothing to undo it says so and exits 0. Like apply, it refuses to run as
 root and calls `sudo` itself.
 
@@ -435,7 +461,8 @@ config lists any more is only undone with everything.
 - What the scripts created (`paths()`), with `sudo` outside `$HOME`.
 - Dotfile links and Alacritty's `local.toml` where nothing was there before.
 - The rolled back roles from the host file's `roles`, so the next apply does
-  not install them again. If the host file would not load without them (for
+  not install them again: the plan says the role "will be turned off on this
+  machine". If the host file would not load without them (for
   example a `skip` entry that then matches nothing), it is left as it is.
 
 **Restores** the originals of the dotfiles and `local.toml`, and the login
