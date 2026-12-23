@@ -106,7 +106,7 @@ func (r *Recorder) importBootstrap(listed []string) error {
 			others = append(others, name)
 		}
 	}
-	return r.attribute(others, asked, r.Upgrades)
+	return r.attribute(others, asked, r.Upgrades, false)
 }
 
 // WriteFile writes f as apply's write step does, recording it.
@@ -152,6 +152,9 @@ func (r *Recorder) settle() error {
 func (r *Recorder) step(s Step, run func(Step) (retry bool, err error)) (bool, error) {
 	if len(s.Items) == 0 {
 		return run(s)
+	}
+	if err := r.settle(); err != nil {
+		return false, fmt.Errorf("not run, the last step could not be recorded: %w", err)
 	}
 	was, err := r.before(s)
 	if err != nil {
@@ -250,7 +253,6 @@ func (r *Recorder) noOriginal(backup string, op *dotfiles.Op) bool {
 // entries added for items that are still absent, except a script's that left
 // something behind. What cannot be told stays as before saved it.
 func (r *Recorder) after(was *record.Pending, stepErr error) error {
-	r.Record.Pending = nil
 	kind := record.Kind(was.Kind)
 	var installed []string
 	if kind == record.KindPackage || kind == record.KindScript {
@@ -263,6 +265,7 @@ func (r *Recorder) after(was *record.Pending, stepErr error) error {
 	if err != nil {
 		return err
 	}
+	r.Record.Pending = nil // until here nothing is known: the next command settles it
 
 	var added []string
 	for _, name := range installed {
@@ -279,7 +282,7 @@ func (r *Recorder) after(was *record.Pending, stepErr error) error {
 			}
 		}
 		// After a died run, what no item needs may be the user's too.
-		errs = append(errs, r.attribute(added, was.Names, was.Kind == "pacman" || stepErr == errCut))
+		errs = append(errs, r.attribute(added, was.Names, was.Kind == "pacman" || stepErr == errCut, stepErr != nil && stepErr != errCut))
 	case record.KindScript:
 		errs = append(errs, r.script(was.Names[0], added, was))
 	}
@@ -347,8 +350,10 @@ func (r *Recorder) present(was *record.Pending, installed []string, stepErr erro
 // attribute records the new packages a package step brought besides its
 // items, for the owned items that need them. One that only items there before
 // cdots need is not recorded. One that no item needs came with the system
-// upgrade when the step ran one, else with the step's owned items.
-func (r *Recorder) attribute(names, items []string, upgrade bool) error {
+// upgrade when the step ran one, else with the step's owned items. After a
+// failed step the item may be missing yet: what only new packages need, if
+// any, came with it too.
+func (r *Recorder) attribute(names, items []string, upgrade, failed bool) error {
 	owned := slices.DeleteFunc(slices.Clone(items), func(name string) bool {
 		e := r.Record.Get(record.KindPackage, name)
 		return e == nil || e.Had
@@ -369,7 +374,8 @@ func (r *Recorder) attribute(names, items []string, upgrade bool) error {
 		notUser := func(item string) bool { return !slices.Contains(dependents, item) }
 		users := slices.DeleteFunc(slices.Clone(items), notUser)
 		owners := slices.DeleteFunc(slices.Clone(owned), notUser)
-		if len(users) == 0 && !upgrade {
+		old := func(d string) bool { return !slices.Contains(names, d) }
+		if len(users) == 0 && (!upgrade || failed && !slices.ContainsFunc(dependents, old)) {
 			owners = owned
 		}
 		if len(owners) > 0 {

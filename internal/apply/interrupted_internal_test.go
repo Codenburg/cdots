@@ -2,6 +2,7 @@ package apply
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -61,20 +62,68 @@ func TestRecorder_CutThenThere(t *testing.T) {
 	checkEntries(t, saved(t, r), []record.Entry{had(record.KindPackage, "obsidian")})
 }
 
-// S1: the packages a cut step brought go with its items.
-func TestRecorder_CutDependencies(t *testing.T) {
-	m := &machine{installed: []string{"bash"}, dependents: map[string][]string{"ostree": {"flatpak"}}}
+// S1: Ctrl-C between the dependencies and their item: nothing needs them yet,
+// but the step brought them. What something else needs came with the upgrade.
+func TestRecorder_InterruptedBeforeTheItem(t *testing.T) {
+	m := &machine{installed: []string{"bash"}, dependents: map[string][]string{"composefs": {"ostree"}, "newlib": {"bash"}}}
 	r := m.recorder(t)
 	s := batchStep("pacman", []string{"flatpak"})
-	cut(t, r, s, func() { m.installed = append(m.installed, "ostree") })
-
-	start(t, r, plan.Item{Kind: "pacman", Name: "flatpak", Status: plan.StatusInstall})
-	if _, err := r.step(s, func(Step) (bool, error) { m.installed = append(m.installed, "flatpak"); return false, nil }); err != nil {
+	stepErr := errors.New("sudo: signal: interrupt")
+	if _, err := r.step(s, func(Step) (bool, error) {
+		m.installed = append(m.installed, "composefs", "newlib", "ostree")
+		return false, stepErr
+	}); err != stepErr {
 		t.Fatal(err)
 	}
-	if e := r.Record.Get(record.KindPackage, "ostree"); e == nil || !slices.Equal(e.For, []string{"flatpak"}) {
-		t.Errorf("ostree entry = %+v, want one for flatpak", e)
+	start(t, r, plan.Item{Kind: "pacman", Name: "flatpak", Status: plan.StatusInstall})
+	if _, err := r.step(s, func(Step) (bool, error) {
+		m.installed = append(m.installed, "flatpak")
+		m.dependents["ostree"], m.dependents["composefs"] = []string{"flatpak"}, []string{"flatpak", "ostree"}
+		return false, nil
+	}); err != nil {
+		t.Fatal(err)
 	}
+	checkEntries(t, saved(t, r), []record.Entry{pkg("composefs", "flatpak"), pkg("ostree", "flatpak"), pkg("flatpak")})
+}
+
+// S1: a second Ctrl-C kills the query that records the step. What it did is
+// still unknown: the next command settles it, and what the user installs
+// later is theirs.
+func TestRecorder_InterruptedTwice(t *testing.T) {
+	m := &machine{installed: []string{"bash"}}
+	r := m.recorder(t)
+	stepErr := errors.New("sudo: signal: interrupt")
+	if _, err := r.step(batchStep("pacman", []string{"obsidian"}), func(Step) (bool, error) {
+		m.queryErr = errors.New("pacman -Qq: signal: interrupt")
+		return false, stepErr
+	}); !errors.Is(err, stepErr) || !errors.Is(err, m.queryErr) {
+		t.Fatalf("step() = %v, want both errors", err)
+	}
+	m.queryErr = nil
+	rec, err := record.Load(r.StateHome, t.TempDir(), "box")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Record = rec
+	m.installed = append(m.installed, "obsidian") // by hand
+	start(t, r, plan.Item{Kind: "pacman", Name: "obsidian", Status: plan.StatusOK})
+	checkEntries(t, saved(t, r), []record.Entry{had(record.KindPackage, "obsidian")})
+
+	// In the same run, the next step settles it first.
+	m.installed = []string{"bash"}
+	r = m.recorder(t)
+	_, _ = r.step(batchStep("pacman", []string{"zed"}), func(Step) (bool, error) {
+		m.queryErr = errors.New("pacman -Qq: exit status 1")
+		return false, stepErr
+	})
+	m.queryErr = nil
+	if _, err := r.step(batchStep("pacman", []string{"jq"}), func(Step) (bool, error) {
+		m.installed = append(m.installed, "jq")
+		return false, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkEntries(t, saved(t, r), []record.Entry{pkg("jq")})
 }
 
 // S1: what a cut script left is still cdots' after the next apply.
