@@ -529,6 +529,31 @@ func TestRecorder_WriteFile(t *testing.T) {
 	checkEntries(t, saved(t, r), nil)
 }
 
+// An apply interrupted right before the write already kept the original, where
+// the saved entry says, so the next one can replace the file.
+func TestRecorder_WriteFileInterrupted(t *testing.T) {
+	const rel = ".config/alacritty/local.toml"
+	f := File{Home: t.TempDir(), Rel: rel, Content: "cdots\n"}
+	target := filepath.Join(f.Home, rel)
+	write(t, target, "mine\n")
+
+	r := (&machine{}).recorder(t)
+	first := r.Backup
+	func() {
+		defer func() { _ = recover() }()
+		_, _ = r.step(Step{Items: []plan.Item{{Kind: "file", Name: "~/" + rel, Status: plan.StatusWrite}}, File: &f},
+			func(Step) (bool, error) { panic("interrupted") })
+	}()
+	r.Record = &record.Record{Entries: saved(t, r)}
+	r.Backup = filepath.Join(filepath.Dir(first), "20270102-120000")
+	if err := r.WriteFile(f, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	checkFile(t, filepath.Join(first, rel), "mine\n")
+	checkFile(t, target, "cdots\n")
+	checkEntries(t, saved(t, r), []record.Entry{{Kind: record.KindFile, Name: "~/" + rel, Backup: runName}})
+}
+
 // A step whose machine state cannot be recorded does not run.
 func TestRecorder_StepQueryFails(t *testing.T) {
 	m := &machine{queryErr: errors.New("rpm -qa: exit status 1")}

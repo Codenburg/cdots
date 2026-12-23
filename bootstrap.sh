@@ -77,16 +77,18 @@ list_packages() {
 if [ -n "$missing" ]; then
   echo "bootstrap: installing $missing"
   before=$(list_packages)
+  status=0
   # shellcheck disable=SC2086 # $missing is a word list
   case "$ID" in
     cachyos) sudo pacman -Syu --needed --noconfirm $missing ;;
     fedora) sudo dnf install -y --refresh $missing ;;
     linuxmint)
-      sudo apt-get update
-      sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
+      sudo apt-get update &&
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
       ;;
-  esac
-  # The new package names, for the install record cdots apply keeps.
+  esac || status=$?
+  # The new package names, for the install record cdots apply keeps. Also when
+  # the install failed: it may have installed some, and the next run finds them.
   case "${XDG_STATE_HOME:-}" in /*) state=$XDG_STATE_HOME ;; *) state=$HOME/.local/state ;; esac
   mkdir -p "$state/cdots"
   # Listing the old names twice leaves only the new ones unique. Without the
@@ -94,6 +96,7 @@ if [ -n "$missing" ]; then
   if [ -n "$before" ]; then
     { printf '%s\n' "$before" "$before"; list_packages; } | sort | uniq -u >>"$state/cdots/bootstrap-packages"
   fi
+  [ "$status" -eq 0 ] || exit "$status"
 fi
 
 is_checkout() { [ -f "$1/config/base.toml" ]; }

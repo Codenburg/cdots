@@ -3,8 +3,10 @@
 package apply
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,25 +40,31 @@ type File struct {
 	Home    string
 	Rel     string // slash-separated, relative to Home
 	Content string
-	Backup  string // backup dir that gets the existing target first; empty to just replace it
 }
 
-// Run writes the file (see dotfiles.WriteFile), after keeping the one at the
-// target in Backup, when set.
+// Run writes the file (see dotfiles.WriteFile).
 func (f File) Run(w io.Writer) error {
 	fmt.Fprintf(w, "==> write ~/%s\n", f.Rel)
+	return dotfiles.WriteFile(filepath.Join(f.Home, filepath.FromSlash(f.Rel)), f.Content)
+}
+
+// keep keeps what is at the target in the backup dir too, and reports whether
+// there was anything. A hard link: the target is never missing.
+func (f File) keep(backupDir string) (bool, error) {
 	target := filepath.Join(f.Home, filepath.FromSlash(f.Rel))
-	if f.Backup != "" {
-		backup := filepath.Join(f.Backup, filepath.FromSlash(f.Rel))
-		if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
-			return fmt.Errorf("create backup dir: %w", err)
-		}
-		// A hard link keeps the original while the target is never missing.
-		if err := os.Link(target, backup); err != nil {
-			return fmt.Errorf("back up %s (left untouched): %w", target, err)
-		}
+	if _, err := os.Lstat(target); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
-	return dotfiles.WriteFile(target, f.Content)
+	backup := filepath.Join(backupDir, filepath.FromSlash(f.Rel))
+	if err := os.MkdirAll(filepath.Dir(backup), 0o755); err != nil {
+		return false, fmt.Errorf("create backup dir: %w", err)
+	}
+	if err := os.Link(target, backup); err != nil {
+		return false, fmt.Errorf("back up %s (left untouched): %w", target, err)
+	}
+	return true, nil
 }
 
 // Dotfiles is what link steps need: the repo's home dir, the repo files, $HOME, this run's

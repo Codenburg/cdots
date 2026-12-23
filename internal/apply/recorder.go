@@ -111,7 +111,7 @@ func (r *Recorder) step(s Step, run func(Step) (retry bool, err error)) (bool, e
 	if len(s.Items) == 0 {
 		return run(s)
 	}
-	was, s, err := r.before(s)
+	was, err := r.before(s)
 	if err != nil {
 		for _, e := range was.added {
 			r.Record.Remove(e.Kind, e.Name)
@@ -126,9 +126,8 @@ func (r *Recorder) step(s Step, run func(Step) (retry bool, err error)) (bool, e
 }
 
 // before notes what the step may change and saves an entry for each of its
-// items that has none. The returned step keeps an existing file it is about
-// to replace for the first time.
-func (r *Recorder) before(s Step) (seen, Step, error) {
+// items that has none, after keeping the file it replaces for the first time.
+func (r *Recorder) before(s Step) (seen, error) {
 	var was seen
 	var err error
 	add := func(e record.Entry) {
@@ -144,14 +143,14 @@ func (r *Recorder) before(s Step) (seen, Step, error) {
 		case it.Status == plan.StatusReplace:
 			e.Backup = filepath.Base(r.Backup)
 		case s.File != nil && r.Record.Get(e.Kind, e.Name) == nil:
-			_, err := os.Lstat(filepath.Join(s.File.Home, filepath.FromSlash(s.File.Rel)))
-			if err == nil {
+			// Kept before the entry says so: an interrupted run never leaves an
+			// entry whose original is only at the target.
+			kept, err := s.File.keep(r.Backup)
+			if err != nil {
+				return was, err
+			}
+			if kept {
 				e.Backup = filepath.Base(r.Backup)
-				f := *s.File
-				f.Backup = r.Backup
-				s.File = &f
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return was, s, err
 			}
 		}
 		add(e)
@@ -161,26 +160,26 @@ func (r *Recorder) before(s Step) (seen, Step, error) {
 		if r.Record.Get(record.KindRuntimes, "runtimes") == nil {
 			had, err := r.Runtimes()
 			if err != nil {
-				return was, s, err
+				return was, err
 			}
 			add(record.Entry{Kind: record.KindRuntimes, Name: "runtimes", Had: had})
 		}
 	case record.KindScript:
 		paths, err := r.Paths(s.Items[0].Name)
 		if err != nil {
-			return was, s, err
+			return was, err
 		}
 		was.paths = existing(paths)
 		if was.shell, err = r.Shell(); err != nil {
-			return was, s, err
+			return was, err
 		}
 		fallthrough
 	case record.KindPackage:
 		if was.installed, err = r.Installed(); err != nil {
-			return was, s, err
+			return was, err
 		}
 	}
-	return was, s, r.Record.Save(r.StateHome)
+	return was, r.Record.Save(r.StateHome)
 }
 
 // after records what the step brought besides its items, then drops the
