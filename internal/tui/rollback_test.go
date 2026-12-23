@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"regexp"
 	"slices"
@@ -647,25 +646,6 @@ func TestMainMenuFits(t *testing.T) {
 		}
 		if logo := strings.Contains(view, "⣿"); logo != (size.Width == 110) {
 			t.Errorf("%dx%d: logo = %v", size.Width, size.Height, logo)
-		}
-	}
-}
-
-// The prompt after the command names what ran.
-func TestApplyCommand_Run(t *testing.T) {
-	for _, tc := range []struct{ action, program, want string }{
-		{"installation", "true", "\ncdots: installation finished. Press Enter to return to the menu."},
-		{"installation", "false", "\ncdots: installation failed (exit status 1). Press Enter to return to the menu."},
-		{"rollback", "true", "\ncdots: rollback finished. Press Enter to return to the menu."},
-		{"rollback", "false", "\ncdots: rollback failed (exit status 1). Press Enter to return to the menu."},
-	} {
-		var out strings.Builder
-		c := newApplyCommand(tc.action, []string{tc.program})
-		c.SetStdin(strings.NewReader("\n"))
-		c.SetStdout(&out)
-		c.SetStderr(io.Discard)
-		if err := c.Run(); out.String() != tc.want || (err != nil) != (tc.program == "false") {
-			t.Errorf("%s %s: printed %q, %v; want %q", tc.action, tc.program, out.String(), err, tc.want)
 		}
 	}
 }

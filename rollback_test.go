@@ -14,6 +14,7 @@ import (
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/probe"
 	"github.com/Codenburg/cdots/internal/record"
+	"github.com/Codenburg/cdots/internal/tui"
 )
 
 // rollbackBox is a machine in a temp dir with the desktop role applied: its
@@ -155,6 +156,9 @@ func TestRollbacks_RunFailed(t *testing.T) {
 	}
 	if !strings.HasSuffix(stderr.String(), "\nfailed (1):\n  update the host file\n") {
 		t.Errorf("stderr = %q", stderr.String())
+	}
+	if got, want := reportOf(err), (tui.Report{Failed: []tui.Failure{{Verb: "update", Name: "the host file"}}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("report = %+v, want %+v", got, want)
 	}
 }
 

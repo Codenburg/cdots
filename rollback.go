@@ -305,7 +305,8 @@ func (r *rollbacks) run(o rollbackOptions, stdin io.Reader, stdout, stderr io.Wr
 	}
 	if len(failed) > 0 {
 		listFailed(stderr, failed)
-		return fmt.Errorf("rollback: %d failed (listed above); run it again to retry what is left", len(failed))
+		err := fmt.Errorf("rollback: %d failed (listed above); run it again to retry what is left", len(failed))
+		return withFailures(err, r.cfg.Dir, failed)
 	}
 	fmt.Fprintln(stdout, "\nrollback finished")
 	return nil

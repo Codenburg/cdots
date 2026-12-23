@@ -52,6 +52,15 @@ func (f *fakeRun) runner(stderr *bytes.Buffer) *runner {
 	}
 }
 
+// stepNames are the names of steps, nil without any.
+func stepNames(steps []Step) []string {
+	var names []string
+	for _, s := range steps {
+		names = append(names, s.Name)
+	}
+	return names
+}
+
 func TestRunner(t *testing.T) {
 	link := Step{Name: "link ~/.x"}
 	pacman := batchStep("pacman", []string{"git", "go"})
@@ -105,7 +114,7 @@ func TestRunner(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stderr bytes.Buffer
 			f := tt.fake
-			failed := f.runner(&stderr).run(tt.steps)
+			failed := stepNames(f.runner(&stderr).run(tt.steps))
 			if f.auths != tt.wantAuths {
 				t.Errorf("sudo -v calls = %d, want %d", f.auths, tt.wantAuths)
 			}

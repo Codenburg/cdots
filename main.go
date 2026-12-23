@@ -21,6 +21,7 @@ import (
 	"github.com/Codenburg/cdots/internal/probe"
 	"github.com/Codenburg/cdots/internal/record"
 	"github.com/Codenburg/cdots/internal/system"
+	"github.com/Codenburg/cdots/internal/tui"
 )
 
 const usage = `cdots sets up this machine: installs software and links dotfiles.
@@ -84,6 +85,9 @@ else the current directory.
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if path := os.Getenv(tui.ReportEnv); path != "" { // run by the TUI
+			_ = reportOf(err).Write(path) // best effort: the TUI also has the exit status
+		}
 		fmt.Fprintf(os.Stderr, "cdots: %v\n", err)
 		os.Exit(1)
 	}
@@ -219,7 +223,7 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 	failed := apply.Run(steps, rec, os.Stdin, stdout, stderr)
 	if len(failed) > 0 {
 		listFailed(stderr, failed)
-		return fmt.Errorf("apply: %d failed (listed above)", len(failed))
+		return withFailures(fmt.Errorf("apply: %d failed (listed above)", len(failed)), cfg.Dir, failed)
 	}
 	fmt.Fprintf(stdout, "\nall %d steps succeeded\n", len(steps))
 	return nil
@@ -227,11 +231,79 @@ func runApply(args []string, stdout, stderr io.Writer) error {
 
 // listFailed prints the failed steps. A retried batch lists each failed name,
 // so there can be more than steps.
-func listFailed(stderr io.Writer, failed []string) {
+func listFailed(stderr io.Writer, failed []apply.Step) {
 	fmt.Fprintf(stderr, "\nfailed (%d):\n", len(failed))
-	for _, name := range failed {
-		fmt.Fprintf(stderr, "  %s\n", name)
+	for _, s := range failed {
+		fmt.Fprintf(stderr, "  %s\n", s.Name)
 	}
+}
+
+// failedRun is a run's error with what failed, for the TUI.
+type failedRun struct {
+	error
+	failed []tui.Failure
+}
+
+// withFailures adds the failed steps to err, named as in dir's config/apps.toml
+// (when it cannot be read, by their raw names).
+func withFailures(err error, dir string, steps []apply.Step) error {
+	apps, _ := config.Apps(dir)
+	return &failedRun{err, failures(steps, apps)}
+}
+
+// reportOf is what the TUI is told about err: what failed, or the error when
+// no step ran.
+func reportOf(err error) tui.Report {
+	var run *failedRun
+	if errors.As(err, &run) {
+		return tui.Report{Failed: run.failed}
+	}
+	return tui.Report{Error: err.Error()}
+}
+
+// failures says what the failed steps of an apply or a rollback were to do,
+// each once, one per item, with the names of apps. Only apply's items have a
+// status.
+func failures(steps []apply.Step, apps []config.App) []tui.Failure {
+	var failed []tui.Failure
+	add := func(verb, name string) {
+		if f := (tui.Failure{Verb: verb, Name: name}); !slices.Contains(failed, f) {
+			failed = append(failed, f)
+		}
+	}
+	for _, s := range steps {
+		verb, rest, _ := strings.Cut(s.Name, " ") // e.g. "restore", "login shell /bin/bash"
+		if s.Name == "pacman -Syu" {
+			verb, rest = "upgrade", "the system"
+		}
+		if len(s.Items) == 0 {
+			add(verb, rest)
+		}
+		for _, it := range s.Items {
+			name, applying := it.Name, it.Status != ""
+			if i := slices.IndexFunc(apps, func(a config.App) bool { return a.ID == it.Name }); i >= 0 {
+				name = apps[i].Name
+				if it.Kind == "link" || it.Kind == "file" {
+					name += " settings"
+				}
+			}
+			switch {
+			case it.Kind == "link" && applying: // the step may say replace
+				add("link", name)
+			case it.Kind == "link" || it.Kind == "file":
+				add(verb, name)
+			case it.Kind == "remote" && applying:
+				add("add", "Flathub")
+			case applying:
+				add("install", name)
+			case it.Kind == record.KindPackage || it.Kind == record.KindFlatpak:
+				add(verb, name)
+			default:
+				add(verb, rest)
+			}
+		}
+	}
+	return failed
 }
 
 // newRecorder loads the install record of this machine and returns the

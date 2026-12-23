@@ -162,7 +162,7 @@ func TestRunEach_Interrupted(t *testing.T) {
 	var stderr bytes.Buffer
 	first := step("one", true)
 	first.Retry = []Step{step("retry", false)}
-	failed := RunEach([]Step{first, step("two", false), step("three", false)}, each, nil, io.Discard, &stderr)
+	failed := stepNames(RunEach([]Step{first, step("two", false), step("three", false)}, each, nil, io.Discard, &stderr))
 	if !slices.Equal(ran, []string{"one"}) || recorded != 1 {
 		t.Errorf("ran %q, %d recorded; want only one", ran, recorded)
 	}

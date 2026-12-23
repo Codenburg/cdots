@@ -19,11 +19,11 @@ import (
 )
 
 // Run undoes what p lists, with apply's runner: a failed step is reported,
-// the rest run, and it returns the names of the failed ones. rec is the
+// the rest run, and it returns the failed ones. rec is the
 // recorder p's record comes from; apps lists the installed Flatpak apps. What
 // a step undid leaves the record right after it, so another run takes up what
 // is left. An error means nothing was undone.
-func Run(p Plan, rec *apply.Recorder, apps func() ([]probe.App, error), stdin io.Reader, stdout, stderr io.Writer) ([]string, error) {
+func Run(p Plan, rec *apply.Recorder, apps func() ([]probe.App, error), stdin io.Reader, stdout, stderr io.Writer) ([]apply.Step, error) {
 	// Saves the record before anything changes, bootstrap.sh's list included.
 	if err := rec.Start(nil); err != nil {
 		return nil, err

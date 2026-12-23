@@ -465,7 +465,7 @@ func TestRecorder_Links(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stderr bytes.Buffer
-			failed := Run(steps, r, nil, io.Discard, &stderr)
+			failed := stepNames(Run(steps, r, nil, io.Discard, &stderr))
 			if (len(failed) == 0) != tt.source {
 				t.Fatalf("failed = %q, stderr %q", failed, stderr.String())
 			}

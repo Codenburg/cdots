@@ -127,9 +127,12 @@ func (m *machine) plan(s rollback.Scope, entries ...record.Entry) rollback.Plan 
 func (m *machine) run(p rollback.Plan) (failed []string, stderr string) {
 	m.t.Helper()
 	var errs bytes.Buffer
-	failed, err := rollback.Run(p, m.rec, m.apps, strings.NewReader(""), io.Discard, &errs)
+	steps, err := rollback.Run(p, m.rec, m.apps, strings.NewReader(""), io.Discard, &errs)
 	if err != nil {
 		m.t.Fatal(err)
+	}
+	for _, s := range steps {
+		failed = append(failed, s.Name)
 	}
 	return failed, errs.String()
 }
