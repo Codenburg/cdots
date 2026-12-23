@@ -116,7 +116,23 @@ Each action takes one confirmation: Display applies right away, Profiles
 and Review installation show the plan once and `enter` runs it; Rollback
 shows the plan and `y` runs it. The main menu is Review installation (`a`),
 Profiles (`p`), Display (`d`), Rollback (`r`), Benchmarks (soon) and Quit;
-every screen returns to it with the result in its status line.
+every action returns to it with its result in a box right below the menu.
+
+The box is green when it worked and red when it failed, and says what happened
+and what it means:
+
+```
+╭──────────────────────────────────────────╮
+│ ✓ Display set to Small                   │
+│ Font 10.5, padding 6. Applied right now. │
+╰──────────────────────────────────────────╯
+```
+
+It stays until another screen opens. A failed installation or rollback names
+what failed, e.g. "Could not install: balenaEtcher, Zed.", with "and N more"
+when they do not all fit (the terminal output lists each step). When saving
+fails on Display or Profiles, the red box shows on that screen, above the keys,
+and nothing was changed.
 
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and
@@ -130,7 +146,8 @@ every screen returns to it with the result in its status line.
   `enter` (Start installation) suspends the TUI and runs
   `cdots apply --dir <repo>` in the normal terminal, so sudo, pacman and
   paru can prompt; press Enter afterwards to return to the menu, which shows
-  "Installation finished." or "Installation failed: ...".
+  "Installation finished", with what was skipped, or "Installation failed",
+  with what failed.
   A dotfile linked from another cdots checkout shows as
   `relink ~/<path> (linked from <dir>)` instead of `replace`, under a notice
   naming that checkout: applying relinks it to the checkout the TUI runs
@@ -155,7 +172,8 @@ every screen returns to it with the result in its status line.
   one count per group already in place (e.g. `Packages: 13 ok`). Press `o`
   to show or hide those names and `pgup`/`pgdn` to scroll.
   Only `enter` confirms; `esc` discards the ticks. **Save** writes
-  `roles = [...]` to `config/hosts/<hostname>.toml` and returns to the menu.
+  `roles = [...]` to `config/hosts/<hostname>.toml` and returns to the menu
+  with "Roles saved: ...".
   **Save and apply** also applies pending dotfile changes. **Save and install**
   runs the full plan when software is missing. Both run in the normal terminal.
   The host file is created if missing; an existing file keeps everything
@@ -170,10 +188,10 @@ every screen returns to it with the result in its status line.
   Medium. `enter` writes `display = "<size>"` to the host file (same
   rewrite rules as Profiles) and, where `alacritty.toml` is linked, writes
   `~/.config/alacritty/local.toml` right away (nothing else runs), then
-  returns to the menu with "Display set to Medium." When `alacritty.toml`
-  is not linked yet the menu says "Medium saved. Not active yet." (the next
-  installation writes it); when the write fails it says the size was saved
-  and why the file was not written. `esc` cancels.
+  returns to the menu with "Display set to Medium". When `alacritty.toml`
+  is not linked yet the menu says "Display saved as Medium", not active yet (the
+  installation that links it writes the file); when the write fails it says
+  "Display not applied": the size was saved, and why the file was not written. `esc` cancels.
 - **Rollback** (`r`): lists Everything and each role cdots recorded something
   of, with the cursor on the first role, and says in one line what each means
   for you. Below, the highlighted one in plain words: the apps you lose, the
@@ -186,7 +204,8 @@ every screen returns to it with the result in its status line.
   confirms (`enter` does not, so a double `enter` cannot remove software):
   it suspends the TUI and runs `cdots rollback [ROLE] --yes --dir <repo>` in
   the normal terminal; press Enter afterwards to return to the menu, which
-  shows "Rollback finished." or "Rollback failed: ...". When there is nothing
+  shows "Rolled back develop", with the roles now off, or "Rollback of develop
+  failed", with what failed. When there is nothing
   to undo it says so and `y` does nothing. `esc` goes back. See
   [Rollback](#rollback).
 
@@ -194,7 +213,9 @@ Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
 `enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal
 width. The logo needs about 105x33; on a smaller terminal it is hidden and the
 main screen shrinks (title, then the system box, then the menu descriptions
-go) so the menu always stays visible.
+go) so the menu always stays visible. So does the result: when it does not fit
+with its border, its title becomes a solid green or red bar, then only the main
+keys show, and a long error is cut at the end.
 
 ## Layout
 
@@ -282,7 +303,8 @@ Rules:
 
 ### App names
 
-`config/apps.toml` says how the TUI's Rollback screen shows each item: one
+`config/apps.toml` says how the TUI's Rollback screen shows each item (a failed
+installation or rollback uses the names too): one
 line with its real name and a few plain words on what it is.
 
 ```toml

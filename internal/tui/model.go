@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -146,13 +147,23 @@ var keys = struct {
 	Confirm:  key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "roll back")),
 }
 
+// result is what the last action did and what it means. It shows under the main
+// menu, or on the screen where saving failed, until something else is done.
+type result struct {
+	ok     bool
+	title  string
+	failed []Failure
+	detail string // a raw error goes last: a small terminal cuts the end
+}
+
 // Model is the TUI state.
 type Model struct {
 	env           Env
 	sys           System
 	screen        screen
 	width, height int
-	status        string // one-line message in the footer
+	status        string // apply, rollback: a message in the footer
+	result        *result
 
 	menu int // main menu cursor
 
@@ -271,16 +282,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.epoch++
 		m.installed, m.installedWarn, m.installedErr, m.probing = nil, "", nil, false
 		m.sys = m.env.Detect()
-		m.screen = screenMain
-		action := "Installation"
 		if msg.rollback {
-			action = "Rollback"
-		}
-		if msg.err != nil {
-			m.status = action + " failed: " + msg.err.Error()
+			m.result = m.rollbackResult(msg.err)
 		} else {
-			m.status = action + " finished."
+			m.result = m.installResult(msg.err)
 		}
+		m.screen = screenMain
+		m.status = ""
 		return m, nil
 	case tea.KeyPressMsg:
 		if m.installing {
@@ -305,6 +313,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// installResult is the result of an installation from the current screen.
+func (m Model) installResult(err error) *result {
+	r := &result{ok: true, title: "Installation finished", detail: "Everything in the plan is in place."}
+	if err != nil {
+		r = failedRun("Installation failed", "What did finish stays. Open Review installation to see what's left and retry.", err)
+	}
+	switch m.screen {
+	case screenProfiles:
+		// The roles were saved before it ran.
+		r.detail = "Roles saved: " + rolesText(m.chosen()) + ". " + strings.Replace(r.detail, nothingChanged, "Nothing else was changed.", 1)
+	case screenApply: // the only screen that skips items
+		if names := m.skipped(); r.ok && len(names) > 0 {
+			r.detail += " Skipped: " + joinComma(names) + "."
+		}
+	}
+	return r
+}
+
+// rollbackResult is the result of rolling back the highlighted scope; m.sys is
+// the machine after it.
+func (m Model) rollbackResult(err error) *result {
+	s := m.summaries[m.scope]
+	scope := scopeName(m.rollbacks[m.scope])
+	if err != nil {
+		return failedRun("Rollback of "+scope+" failed", "What was undone stays undone. Open Rollback to see what's left and retry.", err)
+	}
+	r := &result{ok: true, title: "Rolled back " + scope, detail: "Everything the plan listed was undone."}
+	off := slices.DeleteFunc(slices.Clone(s.off), func(role string) bool { return slices.Contains(m.sys.Roles, role) })
+	switch {
+	case m.sys.HostFile == "" || len(off) == 0: // without a host file the roles are not known
+	case s.role == "":
+		r.detail += " Roles now off: " + joinComma(off) + "."
+	default:
+		r.detail += " The role is now off."
+	}
+	return r
+}
+
+const nothingChanged = "Nothing was changed."
+
+// failedRun is the result of a command that failed: what it reported, or the
+// error when it could not. stays says what is left and how to retry.
+func failedRun(title, stays string, err error) *result {
+	var run *runError
+	switch {
+	case !errors.As(err, &run):
+		return &result{title: title, detail: "It stopped before finishing. " + stays + " Error: " + err.Error()}
+	case len(run.report.Failed) > 0:
+		return &result{title: title, failed: run.report.Failed, detail: stays}
+	}
+	return &result{title: title, detail: nothingChanged + " Error: " + run.report.Error}
+}
+
 func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, keys.Up):
@@ -314,7 +375,6 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Quit):
 		return m, tea.Quit
 	case key.Matches(msg, keys.Apply):
-		m.status = ""
 		return m.openApply()
 	case key.Matches(msg, keys.Profiles):
 		return m.openProfiles()
@@ -325,7 +385,6 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Enter):
 		switch m.menu {
 		case menuApply:
-			m.status = ""
 			return m.openApply()
 		case menuProfiles:
 			return m.openProfiles()
@@ -356,7 +415,7 @@ func step(cur, dir int) int {
 // only when no probe is kept or running.
 func (m Model) openProfiles() (Model, tea.Cmd) {
 	m.screen = screenProfiles
-	m.status = ""
+	m.result = nil
 	m.cursor = 0
 	m.showOK = false
 	m.selected = map[string]bool{}
@@ -408,6 +467,12 @@ func (m *Model) replan() {
 	m.refreshPlanView()
 }
 
+// rolesNotSaved shows why the roles were not saved, still on Profiles.
+func (m *Model) rolesNotSaved(err error) {
+	m.result = &result{title: "Roles not saved", detail: nothingChanged + " Error: " + err.Error()}
+	m.refreshPlanView() // the result takes lines from the plan
+}
+
 func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, keys.Up):
@@ -418,6 +483,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if len(m.env.Roles) > 0 {
 			r := m.env.Roles[m.cursor]
 			m.selected[r] = !m.selected[r]
+			m.result = nil // it was about the draft before
 			m.replan()
 		}
 	case key.Matches(msg, keys.ShowOK):
@@ -425,7 +491,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshPlanView()
 	case key.Matches(msg, keys.Enter):
 		if m.previewErr != nil {
-			m.status = "not saved: " + m.previewErr.Error()
+			m.rolesNotSaved(m.previewErr)
 			return m, nil
 		}
 		if m.plan == nil {
@@ -433,21 +499,21 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		roles := m.chosen()
 		if err := m.env.Save(roles); err != nil {
-			m.status = "save failed: " + err.Error()
+			m.rolesNotSaved(err)
 			return m, nil
 		}
 		m.sys = m.env.Detect()
 		if pending(m.plan.Items) == 0 {
 			m.screen = screenMain
-			m.status = "Roles saved: " + rolesText(roles) + ". Nothing to install."
+			m.result = &result{ok: true, title: "Roles saved: " + rolesText(roles), detail: "Everything they need is already in place."}
 			return m, nil
 		}
-		m.status = ""
+		m.result = nil
 		m.installing = true
 		return m, m.install(m.env.ApplyArgv)
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
-		m.status = ""
+		m.result = nil
 	case key.Matches(msg, keys.Quit):
 		return m, tea.Quit
 	default:
@@ -468,7 +534,7 @@ func (m Model) install(argv []string) tea.Cmd {
 // else the suggested one, else medium.
 func (m Model) openDisplay() Model {
 	m.screen = screenDisplay
-	m.status = ""
+	m.result = nil
 	m.display = m.env.Display()
 	m.displayCursor = 0
 	for _, name := range []string{m.display.Current, m.display.Suggested, "medium"} {
@@ -489,24 +555,27 @@ func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, keys.Enter):
 		size := display.Sizes[m.displayCursor]
 		if err := m.env.SaveDisplay(size.Name); err != nil {
-			m.status = "save failed: " + err.Error()
+			m.result = &result{title: "Display not saved", detail: nothingChanged + " Error: " + err.Error()}
 			return m, nil
 		}
 		active, err := m.env.WriteDisplay()
 		switch {
 		case err != nil:
-			m.status = fmt.Sprintf("%s saved, but ~/%s could not be written: %v", size.Title, display.Target, err)
+			m.result = &result{title: "Display not applied",
+				detail: size.Title + " is saved, but Alacritty's file could not be updated. Set it again to retry. Error: " + err.Error()}
 		case !active:
-			m.status = size.Title + " saved. Not active yet."
+			m.result = &result{ok: true, title: "Display saved as " + size.Title,
+				detail: "Not active yet. It takes effect once an installation links Alacritty's config."}
 		default:
-			m.status = "Display set to " + size.Title + "."
+			m.result = &result{ok: true, title: "Display set to " + size.Title,
+				detail: fmt.Sprintf("Font %g, padding %d. Applied right now.", size.Font, size.Padding)}
 		}
 		m.sys = m.env.Detect()
 		m.screen = screenMain
 		return m, nil
 	case key.Matches(msg, keys.Back):
 		m.screen = screenMain
-		m.status = ""
+		m.result = nil
 	case key.Matches(msg, keys.Quit):
 		return m, tea.Quit
 	}
@@ -516,7 +585,7 @@ func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // openRollback shows the Rollback screen and starts planning every scope.
 func (m Model) openRollback() (Model, tea.Cmd) {
 	m.screen = screenRollback
-	m.status = ""
+	m.result = nil
 	m.loading = true
 	m.gen++
 	m.showOK = false
@@ -587,6 +656,7 @@ func (m *Model) moveScope(dir int) {
 // openApply shows the Review installation screen and starts building the plan.
 func (m Model) openApply() (Model, tea.Cmd) {
 	m.screen = screenApply
+	m.result = nil
 	m.loading = true
 	m.gen++
 	m.plan, m.warn, m.planErr = nil, "", nil

@@ -70,13 +70,13 @@ func TestDisplayView(t *testing.T) {
 // the menu with the result; a failed save stays on the screen.
 func TestDisplaySave(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		f      *fakeEnv
-		status string
+		name string
+		f    *fakeEnv
+		want result
 	}{
-		{"linked", &fakeEnv{}, "Display set to Medium."},
-		{"not linked", &fakeEnv{inactive: true}, "Medium saved. Not active yet."},
-		{"write fails", &fakeEnv{writeErr: errors.New("disk full")}, "Medium saved, but ~/.config/alacritty/local.toml could not be written: disk full"},
+		{"linked", &fakeEnv{}, result{ok: true, title: "Display set to Medium", detail: "Font 12, padding 10. Applied right now."}},
+		{"not linked", &fakeEnv{inactive: true}, result{ok: true, title: "Display saved as Medium", detail: "Not active yet. It takes effect once an installation links Alacritty's config."}},
+		{"write fails", &fakeEnv{writeErr: errors.New("disk full")}, result{title: "Display not applied", detail: "Medium is saved, but Alacritty's file could not be updated. Set it again to retry. Error: disk full"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := tc.f
@@ -90,17 +90,30 @@ func TestDisplaySave(t *testing.T) {
 			if m.screen != screenMain || cmd != nil || f.plans != 0 {
 				t.Fatalf("screen = %d cmd nil = %v plans = %d, want the main menu, nothing else", m.screen, cmd == nil, f.plans)
 			}
-			if f.detects != 2 || m.status != tc.status {
-				t.Fatalf("detects = %d status = %q, want 2 and %q", f.detects, m.status, tc.status)
+			if f.detects != 2 {
+				t.Fatalf("detects = %d, want 2", f.detects)
 			}
+			checkResult(t, m, tc.want)
 		})
 	}
 
 	f := &fakeEnv{dispErr: errors.New("read-only")}
 	m, _ := send(t, New(f.env()), keyD)
 	m, cmd := send(t, m, keyEnter)
-	if cmd != nil || m.screen != screenDisplay || m.status != "save failed: read-only" || f.detects != 1 || f.writes != 0 {
-		t.Fatalf("save error: cmd nil = %v screen = %d status = %q detects = %d writes = %d", cmd == nil, m.screen, m.status, f.detects, f.writes)
+	if cmd != nil || m.screen != screenDisplay || f.detects != 1 || f.writes != 0 {
+		t.Fatalf("save error: cmd nil = %v screen = %d detects = %d writes = %d", cmd == nil, m.screen, f.detects, f.writes)
+	}
+	checkResult(t, m, result{title: "Display not saved", detail: "Nothing was changed. Error: read-only"})
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 80, Height: 12}, {Width: 40, Height: 14}} {
+		m, _ = send(t, m, size)
+		want := []string{"✗ Display not saved", "Nothing was changed. Error: read-", "enter set", "Small"}
+		if size.Width == 80 {
+			want = append(want, "Medium", "Large")
+		}
+		checkView(t, m, size, want...)
+	}
+	if m, _ = send(t, m, keyEsc); m.result != nil {
+		t.Errorf("esc kept the result: %+v", m.result)
 	}
 }
 

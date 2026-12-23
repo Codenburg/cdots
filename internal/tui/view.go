@@ -36,9 +36,10 @@ var (
 	// What a rollback does: remove, restore, keep; and the line that says y
 	// does it.
 	red          = lipgloss.Color("#ff7b72")
+	green        = lipgloss.Color("#56d364")
 	removeStyle  = lipgloss.NewStyle().Foreground(red).Bold(true)
 	restoreStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#e3b341")).Bold(true)
-	keepStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#56d364")).Bold(true)
+	keepStyle    = lipgloss.NewStyle().Foreground(green).Bold(true)
 	confirmStyle = lipgloss.NewStyle().Foreground(background).Background(red).Bold(true).Padding(0, 2)
 
 	frameStyle = lipgloss.NewStyle().Border(lipgloss.DoubleBorder()).BorderForeground(accent).Padding(0, 1)
@@ -53,16 +54,16 @@ const description = "Installs software, links dotfiles."
 // View implements tea.Model.
 func (m Model) View() tea.View {
 	footer := m.footer()
-	avail := max(m.innerHeight()-lipgloss.Height(footer), 1)
 	var body string
 	switch m.screen {
 	case screenProfiles, screenApply, screenRollback:
-		body = m.viewPlan(avail)
+		body = m.viewPlan(m.bodyHeight(footer))
 	case screenDisplay:
 		body = m.viewDisplay()
 	default:
-		body = m.viewMain(avail)
+		body, footer = m.viewMain(footer)
 	}
+	avail := m.bodyHeight(footer)
 	body = clip(body, avail)
 	content := lipgloss.NewStyle().Width(m.innerWidth()).Height(m.innerHeight()).
 		Render(body + strings.Repeat("\n", avail-lipgloss.Height(body)+1) + footer)
@@ -73,7 +74,8 @@ func (m Model) View() tea.View {
 	return v
 }
 
-// footer is the status line (when any) and the key hints, wrapped.
+// footer is the status line or, off the main menu, the result (when any) and
+// the key hints, wrapped.
 func (m Model) footer() string {
 	var bindings []key.Binding
 	switch m.screen {
@@ -112,15 +114,89 @@ func (m Model) footer() string {
 	default:
 		bindings = []key.Binding{keys.Up, keys.Down, keys.Enter, keys.Apply, keys.Profiles, keys.Display, keys.Rollback, keys.Quit}
 	}
+	hints := m.hints(bindings...)
+	switch {
+	case m.status != "":
+		return wrapped("", []string{m.status}, m.innerWidth(), accentStyle) + "\n" + hints
+	case m.result != nil && m.screen != screenMain:
+		return m.footerResult() + "\n" + hints
+	}
+	return hints
+}
+
+// hints are the keys of bindings, wrapped.
+func (m Model) hints(bindings ...key.Binding) string {
 	h := help.New()
 	h.Styles.ShortKey = accentStyle
 	h.Styles.ShortDesc = dimStyle
 	h.Styles.ShortSeparator = dimStyle
-	hints := ansi.Wrap(h.ShortHelpView(bindings), m.innerWidth(), "")
-	if m.status == "" {
-		return hints
+	return ansi.Wrap(h.ShortHelpView(bindings), m.innerWidth(), "")
+}
+
+// footerResult is the result in at most half the screen, boxed when the
+// terminal is tall enough.
+func (m Model) footerResult() string {
+	r, width, half := m.result, m.innerWidth(), m.innerHeight()/2
+	if box := r.box(width, len(r.failed)); m.innerHeight() >= 20 && lipgloss.Height(box) <= half {
+		return box
 	}
-	return wrapped("", []string{m.status}, m.innerWidth(), accentStyle) + "\n" + hints
+	return clip(r.bar(width, len(r.failed)), half)
+}
+
+// heading is the result's color and its title with the glyph.
+func (r result) heading() (lipgloss.Style, string) {
+	if r.ok {
+		return lipgloss.NewStyle().Bold(true).Foreground(green), "✓ " + r.title
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(red), "✗ " + r.title
+}
+
+// box is the result in a border as wide as its content, at most width, naming
+// the first names failures.
+func (r result) box(width, names int) string {
+	style, title := r.heading()
+	inner := width - boxStyle.GetHorizontalFrameSize()
+	lines := []string{wrapped("", []string{title}, inner, style)}
+	if len(r.failed) > 0 {
+		lines = append(lines, wrapped("", []string{failedText(r.failed, names)}, inner, textStyle))
+	}
+	lines = append(lines, wrapped("", []string{oneLine(r.detail)}, inner, textStyle))
+	return boxStyle.BorderForeground(style.GetForeground()).Render(strings.Join(lines, "\n"))
+}
+
+// bar is box for small terminals: the title on a solid bar, then the rest
+// running on.
+func (r result) bar(width, names int) string {
+	style, title := r.heading()
+	text := r.detail
+	if len(r.failed) > 0 {
+		text = failedText(r.failed, names) + " " + text
+	}
+	solid := style.Foreground(background).Background(style.GetForeground()).Padding(0, 1).Width(width)
+	return solid.Render(title) + "\n" + wrapped("", []string{oneLine(text)}, width, textStyle)
+}
+
+// oneLine joins the lines an error may have.
+func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// failedText names the first n failures, e.g. "Could not install: a, b. Could
+// not link: c and 4 more."
+func failedText(failed []Failure, n int) string {
+	var text strings.Builder
+	for i, f := range failed[:n] {
+		switch {
+		case i > 0 && f.Verb == failed[i-1].Verb:
+			text.WriteString(", " + f.Name)
+		case i > 0:
+			text.WriteString(". Could not " + f.Verb + ": " + f.Name)
+		default:
+			text.WriteString("Could not " + f.Verb + ": " + f.Name)
+		}
+	}
+	if more := len(failed) - n; more > 0 {
+		fmt.Fprintf(&text, " and %d more", more)
+	}
+	return text.String() + "."
 }
 
 var (
@@ -132,6 +208,11 @@ var (
 // innerWidth and innerHeight are the space inside the frame's border and padding.
 func (m Model) innerWidth() int  { return max(m.width-4, 20) }
 func (m Model) innerHeight() int { return max(m.height-2, 5) }
+
+// bodyHeight is the space above footer.
+func (m Model) bodyHeight(footer string) int {
+	return max(m.innerHeight()-lipgloss.Height(footer), 1)
+}
 
 // wrapItems lays items out as a comma-separated list in lines of at most
 // width cells, breaking between items; an item longer than a line is broken
@@ -214,31 +295,76 @@ func pickMainLayout(width, height, rightWidth, rightHeight int) mainLayout {
 	return layoutCompact
 }
 
-func (m Model) viewMain(avail int) string {
-	width := m.innerWidth()
+// viewMain is the main screen above footer, with the result right below the
+// menu. A small terminal may shorten the footer to show the result.
+func (m Model) viewMain(footer string) (body, foot string) {
+	width, avail := m.innerWidth(), m.bodyHeight(footer)
 	title := titleStyle.Render("cdots") + " " + dimStyle.Render(m.env.Version) + "\n" + dimStyle.Render(description)
 	box, menuView := m.systemBox(width), m.menuView(width)
 	right := box + "\n\n" + menuView
+	if m.result != nil { // no wider than the column, to leave the logo its place
+		right += "\n\n" + m.result.box(lipgloss.Width(right), len(m.result.failed))
+	}
 
 	switch pickMainLayout(width, avail, lipgloss.Width(right), lipgloss.Height(right)) {
 	case layoutLogo:
 		left := accentStyle.Render(logoText) + "\n\n" + title
-		return lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right)
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, "    ", right), footer
 	case layoutStacked:
 		return titleStyle.Render("cdots") + " " + wrapped("", []string{m.env.Version}, width-6, dimStyle) + "\n" +
-			wrapped("", []string{description}, width, dimStyle) + "\n\n" + right
+			wrapped("", []string{description}, width, dimStyle) + "\n\n" + right, footer
 	case layoutTight:
-		return right
+		return right, footer
+	}
+	if m.result != nil {
+		return m.viewCompactResult(footer)
 	}
 	// The menu always shows (titles only when even that is too tall); the
 	// system summary gets what is left above it.
 	if lipgloss.Height(menuView) > avail {
 		menuView = m.menuView(0)
 	}
-	if room := avail - lipgloss.Height(menuView) - 1; room > 0 {
-		return clip(m.systemLine(width), room) + "\n\n" + menuView
+	return m.withSystemLine(menuView, avail), footer
+}
+
+// withSystemLine puts the system summary in the lines left above body.
+func (m Model) withSystemLine(body string, avail int) string {
+	if room := avail - lipgloss.Height(body) - 1; room > 0 {
+		return clip(m.systemLine(m.innerWidth()), room) + "\n\n" + body
 	}
-	return menuView
+	return body
+}
+
+// viewCompactResult is the menu and the result for short terminals. First the
+// menu descriptions go, then the border, then most key hints; each step names
+// as many failures as fit, at least three while the hints allow it. The menu
+// titles and the result's title always show.
+func (m Model) viewCompactResult(footer string) (body, foot string) {
+	width, all := m.innerWidth(), len(m.result.failed)
+	full, titles := m.menuView(width), m.menuView(0)
+	short := m.hints(keys.Enter, keys.Quit)
+	for _, try := range []struct {
+		footer string
+		names  int // at least
+	}{{footer, 3}, {short, 3}, {short, 1}} {
+		avail := m.bodyHeight(try.footer)
+		for _, form := range []struct {
+			menu string
+			draw func(width, names int) string
+		}{
+			{full + "\n\n", m.result.box},
+			{titles + "\n\n", m.result.box},
+			{full + "\n", m.result.bar},
+			{titles + "\n", m.result.bar},
+		} {
+			for names := all; names >= min(try.names, all); names-- {
+				if body := form.menu + form.draw(width, names); lipgloss.Height(body) <= avail {
+					return m.withSystemLine(body, avail), try.footer
+				}
+			}
+		}
+	}
+	return titles + "\n" + m.result.bar(width, min(1, all)), short // View clips it
 }
 
 // systemRows are the "Detected system" rows.
@@ -487,7 +613,7 @@ func (m Model) applyHeader() string {
 func (m *Model) refreshPlanView() {
 	width := m.innerWidth()
 	m.view.SetWidth(width)
-	_, viewHeight := m.planHeader(max(m.innerHeight()-lipgloss.Height(m.footer()), 1))
+	_, viewHeight := m.planHeader(m.bodyHeight(m.footer()))
 	m.view.SetHeight(viewHeight)
 	m.cursorLine = [2]int{} // no skippable row: the top
 	if m.screen == screenRollback {
@@ -599,6 +725,8 @@ func (m Model) groupCounts(g group) string {
 	return s + ")"
 }
 
+// viewDisplay is the size list under what was detected; a short terminal shows
+// only the list.
 func (m Model) viewDisplay() string {
 	width := m.innerWidth()
 	detected := "Monitor size could not be read; pick one."
@@ -628,7 +756,11 @@ func (m Model) viewDisplay() string {
 		}
 		list = append(list, wrapped(cursor+radio+" "+title+"  ", []string{desc}, width, dimStyle))
 	}
-	return head + "\n" + strings.Join(list, "\n")
+	sizes := strings.Join(list, "\n")
+	if body := head + "\n" + sizes; lipgloss.Height(body) <= m.bodyHeight(m.footer()) {
+		return body
+	}
+	return titleStyle.Render("Display") + "\n" + sizes
 }
 
 func contains(items []string, s string) bool {

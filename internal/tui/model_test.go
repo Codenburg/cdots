@@ -492,9 +492,10 @@ func TestProfilesSaveNothingToInstall(t *testing.T) {
 		t.Fatalf("header:\n%s", head)
 	}
 	m, cmd := send(t, m, keyEnter)
-	if cmd != nil || m.screen != screenMain || m.status != "Roles saved: none (base only). Nothing to install." {
-		t.Fatalf("cmd nil = %v screen = %d status = %q", cmd == nil, m.screen, m.status)
+	if cmd != nil || m.screen != screenMain {
+		t.Fatalf("cmd nil = %v screen = %d", cmd == nil, m.screen)
 	}
+	checkResult(t, m, result{ok: true, title: "Roles saved: none (base only)", detail: "Everything they need is already in place."})
 	if !reflect.DeepEqual(f.saves, [][]string{{}}) {
 		t.Fatalf("saves = %v", f.saves)
 	}
@@ -507,11 +508,17 @@ func TestProfilesSaveError(t *testing.T) {
 	if m.screen != screenProfiles || cmd != nil {
 		t.Fatalf("screen = %d cmd nil = %v, want profiles and nil", m.screen, cmd == nil)
 	}
-	if m.status != "save failed: read-only" {
-		t.Fatalf("status = %q", m.status)
-	}
+	checkResult(t, m, result{title: "Roles not saved", detail: "Nothing was changed. Error: read-only"})
 	if len(f.saves) != 1 || f.detects != 1 {
 		t.Fatalf("saves = %v detects = %d, want 1 save and no re-detect", f.saves, f.detects)
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 40, Height: 14}, {Width: 80, Height: 24}} {
+		m, _ = send(t, m, size)
+		checkView(t, m, size, "✗ Roles not saved", "Nothing was changed. Error: read-", "enter Save")
+	}
+	small := m.view.Height()
+	if m, _ = send(t, m, keySpace); m.result != nil || m.view.Height() <= small {
+		t.Fatalf("after a toggle: result = %+v, a plan of %d lines, was %d", m.result, m.view.Height(), small)
 	}
 }
 
@@ -527,9 +534,7 @@ func TestProfilesPreviewErrorBlocksSave(t *testing.T) {
 	if m.screen != screenProfiles || cmd != nil {
 		t.Fatalf("screen = %d cmd nil = %v", m.screen, cmd == nil)
 	}
-	if m.status != "not saved: bad config" {
-		t.Fatalf("status = %q", m.status)
-	}
+	checkResult(t, m, result{title: "Roles not saved", detail: "Nothing was changed. Error: bad config"})
 
 	g := &fakeEnv{probeErr: errors.New("pacman -T: exit status 2")}
 	m = openedProfiles(t, g)
@@ -658,26 +663,76 @@ func TestApplyScreen(t *testing.T) {
 	}
 }
 
+// checkResult compares the result the model shows; no status line is left.
+func checkResult(t *testing.T, m Model, want result) {
+	t.Helper()
+	if m.result == nil || !reflect.DeepEqual(*m.result, want) {
+		t.Fatalf("result = %+v\nwant %+v", m.result, want)
+	}
+	if m.status != "" {
+		t.Fatalf("status = %q, want none", m.status)
+	}
+}
+
+// The menu comes back with what the installation did, or what failed.
 func TestApplyDone(t *testing.T) {
+	const stays = "What did finish stays. Open Review installation to see what's left and retry."
+	failed := []Failure{{"install", "Zed"}}
+	exit := errors.New("exit status 1")
 	for _, tc := range []struct {
-		err    error
-		status string
+		name             string
+		err              error
+		review, profiles result // from each screen
 	}{
-		{errors.New("exit status 1"), "Installation failed: exit status 1"},
-		{nil, "Installation finished."},
+		{"ok", nil,
+			result{ok: true, title: "Installation finished", detail: "Everything in the plan is in place. Skipped: git."},
+			result{ok: true, title: "Installation finished", detail: "Roles saved: desktop. Everything in the plan is in place."}},
+		{"failed", &runError{exit, Report{Failed: failed}},
+			result{title: "Installation failed", failed: failed, detail: stays},
+			result{title: "Installation failed", failed: failed, detail: "Roles saved: desktop. " + stays}},
+		{"before any step", &runError{exit, Report{Error: "bad config"}},
+			result{title: "Installation failed", detail: "Nothing was changed. Error: bad config"},
+			result{title: "Installation failed", detail: "Roles saved: desktop. Nothing else was changed. Error: bad config"}},
+		{"no report", exit,
+			result{title: "Installation failed", detail: "It stopped before finishing. " + stays + " Error: exit status 1"},
+			result{title: "Installation failed", detail: "Roles saved: desktop. It stopped before finishing. " + stays + " Error: exit status 1"}},
 	} {
-		f := &fakeEnv{plan: plan.Plan{Items: []plan.Item{{Kind: "link", Name: "~/.zshrc", Status: plan.StatusOK}}}}
-		m, cmd := send(t, New(f.env()), keyEnter)
-		m, _ = send(t, m, runPlanCmd(t, cmd))
-		m, cmd = send(t, m, applyDoneMsg{err: tc.err})
-		if f.detects != 2 {
-			t.Fatalf("Detect calls = %d, want 2", f.detects)
+		t.Run(tc.name, func(t *testing.T) {
+			f := skipEnv()
+			f.roles = []string{"desktop"}
+			m := loadedApply(t, f)
+			m.status = "skip saved"
+			m, _ = send(t, m, keySpace) // skip git
+			m, cmd := send(t, m, applyDoneMsg{err: tc.err})
+			if m.screen != screenMain || cmd != nil || f.plans != 1 || f.detects != 2 {
+				t.Fatalf("screen = %d cmd nil = %v plans = %d detects = %d, want the main menu, no re-plan", m.screen, cmd == nil, f.plans, f.detects)
+			}
+			checkResult(t, m, tc.review)
+
+			m, cmd = send(t, m, keyP)
+			m = deliver(t, m, cmd)
+			m, _ = send(t, m, keyEnter)
+			m, _ = send(t, m, applyDoneMsg{err: tc.err})
+			checkResult(t, m, tc.profiles)
+		})
+	}
+}
+
+// The result stays while nothing else is done, and goes when a screen opens.
+func TestResultLifetime(t *testing.T) {
+	f := skipEnv()
+	m, probe := send(t, New(f.env()), keyP)
+	m, _ = send(t, m, keyEsc)
+	m, _ = send(t, m, keyD)
+	m, _ = send(t, m, keyEnter)
+	for _, msg := range []tea.Msg{keyDown, keyUp, tea.WindowSizeMsg{Width: 80, Height: 24}, probed(t, probe)} {
+		if m, _ = send(t, m, msg); m.result == nil {
+			t.Fatalf("%T cleared the result", msg)
 		}
-		if m.status != tc.status {
-			t.Fatalf("status = %q, want %q", m.status, tc.status)
-		}
-		if m.screen != screenMain || cmd != nil || f.plans != 1 {
-			t.Fatalf("screen = %d cmd nil = %v plans = %d, want the main menu, no re-plan", m.screen, cmd == nil, f.plans)
+	}
+	for _, k := range []tea.KeyPressMsg{{Code: 'a', Text: "a"}, keyP, keyD, keyR} {
+		if opened, _ := send(t, m, k); opened.result != nil || opened.screen == screenMain {
+			t.Errorf("%s: screen = %d result = %+v, want another screen without it", k, opened.screen, opened.result)
 		}
 	}
 }

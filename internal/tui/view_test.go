@@ -1,12 +1,97 @@
 package tui
 
 import (
+	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// checkView checks that the view fits size and shows every want.
+func checkView(t *testing.T, m Model, size tea.WindowSizeMsg, want ...string) {
+	t.Helper()
+	view := ansi.Strip(m.View().Content)
+	if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
+		t.Errorf("view is %dx%d on %dx%d", w, h, size.Width, size.Height)
+	}
+	for _, s := range want {
+		if !strings.Contains(unwrapped(view), s) {
+			t.Errorf("%dx%d misses %q:\n%s", size.Width, size.Height, s, view)
+		}
+	}
+}
+
+func TestFailedText(t *testing.T) {
+	failed := []Failure{{"install", "a"}, {"install", "b"}, {"link", "Fish settings"}, {"link", "c"}}
+	for n, want := range map[int]string{
+		1: "Could not install: a and 3 more.",
+		2: "Could not install: a, b and 2 more.",
+		3: "Could not install: a, b. Could not link: Fish settings and 1 more.",
+		4: "Could not install: a, b. Could not link: Fish settings, c.",
+	} {
+		if got := failedText(failed, n); got != want {
+			t.Errorf("failedText(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestResult_box(t *testing.T) {
+	r := result{ok: true, title: "Display set to Small", detail: "Font 10.5, padding 6. Applied right now."}
+	want := `╭──────────────────────────────────────────╮
+│ ✓ Display set to Small                   │
+│ Font 10.5, padding 6. Applied right now. │
+╰──────────────────────────────────────────╯`
+	if got := ansi.Strip(r.box(76, 0)); got != want {
+		t.Errorf("box:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The menu and the result show on every terminal: names give way to "and N
+// more", then the border and the hints go.
+func TestMainMenuResult(t *testing.T) {
+	var many []Failure
+	for i := range 40 {
+		many = append(many, Failure{"install", fmt.Sprintf("Application %02d", i)})
+	}
+	const stays = "What did finish stays. Open Review installation to see what's left and retry."
+	more := regexp.MustCompile(`and \d+ more\.`)
+	for _, tc := range []struct {
+		name  string
+		r     result
+		short bool // the logo fits beside it
+		want  []string
+	}{
+		{"success", result{ok: true, title: "Display set to Small", detail: "Font 10.5, padding 6. Applied right now."}, true,
+			[]string{"✓ Display set to Small", "Applied right now."}},
+		{"2 failures", result{title: "Installation failed", failed: []Failure{{"install", "balenaEtcher"}, {"install", "Zed"}}, detail: stays}, true,
+			[]string{"✗ Installation failed", "Could not install: balenaEtcher, Zed."}},
+		{"40 failures", result{title: "Installation failed", failed: many, detail: stays}, false,
+			[]string{"✗ Installation failed", "Could not install: Application 00"}},
+		{"long error", result{title: "Installation failed", detail: "Nothing was changed. Error: " + strings.Repeat("bad config ", 200)}, false,
+			[]string{"✗ Installation failed", "Nothing was changed."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := New((&fakeEnv{roles: []string{"desktop"}, checkout: "/repo"}).env())
+			m.result = &tc.r
+			for _, size := range []tea.WindowSizeMsg{{Width: 110, Height: 34}, {Width: 80, Height: 24}, {Width: 80, Height: 12}, {Width: 40, Height: 14}} {
+				m, _ = send(t, m, size)
+				checkView(t, m, size, append([]string{"Review installation", "Profiles", "Display", "Rollback", "Benchmarks", "Quit", "enter select", "q quit"}, tc.want...)...)
+				view := ansi.Strip(m.View().Content)
+				if logo := strings.Contains(view, "⣿"); logo != (tc.short && size.Width == 110) {
+					t.Errorf("%dx%d: logo = %v", size.Width, size.Height, logo)
+				}
+				if got := more.MatchString(unwrapped(view)); got != (len(tc.r.failed) == 40 && size.Width < 110) {
+					t.Errorf("%dx%d: \"and N more\" = %v:\n%s", size.Width, size.Height, got, view)
+				}
+			}
+		})
+	}
+}
 
 // S10: lists wrap between items, and an item longer than a line is broken.
 func TestWrapItems(t *testing.T) {

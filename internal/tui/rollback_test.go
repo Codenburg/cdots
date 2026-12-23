@@ -144,10 +144,10 @@ func execArgv(cmd tea.Cmd) []string {
 	return argv
 }
 
-// unwrapped is a view on one line, without its frame: hints and lists may
+// unwrapped is a view on one line, without its frame and boxes: hints and lists may
 // wrap between any two words.
 func unwrapped(view string) string {
-	return strings.Join(strings.Fields(strings.ReplaceAll(view, "║", "")), " ")
+	return strings.Join(strings.Fields(strings.NewReplacer("║", "", "│", "").Replace(view)), " ")
 }
 
 // S3: r opens Rollback at once and plans every scope, once, in the
@@ -315,26 +315,53 @@ func TestRollbackEsc(t *testing.T) {
 
 // The menu comes back with the result, and what is installed is probed again.
 func TestRollbackDone(t *testing.T) {
+	const stays = "What was undone stays undone. Open Rollback to see what's left and retry."
+	failed := []Failure{{"remove", "Zed"}}
+	exit := errors.New("exit status 1")
+	developOff := item("role", "develop", "will be turned off on this machine")
+	everything := rollback.Plan{Remove: []rollback.Item{roleOff, developOff}}
+	desktop := rollback.Plan{Role: "desktop", Remove: []rollback.Item{roleOff}}
 	for _, tc := range []struct {
-		err    error
-		status string
+		name     string
+		plan     rollback.Plan
+		roles    []string // the host file's, afterwards
+		noConfig bool     // it does not load afterwards
+		err      error
+		want     result
 	}{
-		{nil, "Rollback finished."},
-		{errors.New("exit status 1"), "Rollback failed: exit status 1"},
+		{"role off", desktop, []string{"develop"}, false, nil,
+			result{ok: true, title: "Rolled back desktop", detail: "Everything the plan listed was undone. The role is now off."}},
+		{"role still on", desktop, []string{"desktop"}, false, nil,
+			result{ok: true, title: "Rolled back desktop", detail: "Everything the plan listed was undone."}},
+		{"config error", desktop, nil, true, nil,
+			result{ok: true, title: "Rolled back desktop", detail: "Everything the plan listed was undone."}},
+		{"everything", everything, nil, false, nil,
+			result{ok: true, title: "Rolled back everything", detail: "Everything the plan listed was undone. Roles now off: desktop, develop."}},
+		{"failed", desktop, nil, false, &runError{exit, Report{Failed: failed}},
+			result{title: "Rollback of desktop failed", failed: failed, detail: stays}},
+		{"before any step", desktop, nil, false, &runError{exit, Report{Error: "read-only"}},
+			result{title: "Rollback of desktop failed", detail: "Nothing was changed. Error: read-only"}},
+		{"no report", desktop, nil, false, exit,
+			result{title: "Rollback of desktop failed", detail: "It stopped before finishing. " + stays + " Error: exit status 1"}},
 	} {
-		f := rollbackEnv()
-		m := openedProfiles(t, f)
-		m, _ = send(t, m, keyEsc)
-		m, cmd := send(t, m, keyR)
-		m, _ = send(t, m, rollbackPlans(t, cmd))
-		m, _ = send(t, m, keyY)
-		m, cmd = send(t, m, applyDoneMsg{rollback: true, err: tc.err})
-		if m.screen != screenMain || cmd != nil || m.status != tc.status || f.detects != 2 {
-			t.Fatalf("screen = %d cmd = %v status = %q detects = %d, want the menu, %q and 2", m.screen, cmd != nil, m.status, f.detects, tc.status)
-		}
-		if m, cmd = send(t, m, keyP); !m.probing || cmd == nil {
-			t.Fatal("Profiles kept the probe from before the rollback")
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeEnv{apps: apps, rollbacks: []rollback.Plan{tc.plan}, roles: []string{"desktop", "develop"}}
+			m := openedProfiles(t, f)
+			m, _ = send(t, m, keyEsc)
+			m, cmd := send(t, m, keyR)
+			m, _ = send(t, m, rollbackPlans(t, cmd))
+			m, _ = send(t, m, keyEnter)
+			m, _ = send(t, m, keyY)
+			f.roles, f.noHostFile = tc.roles, tc.noConfig
+			m, cmd = send(t, m, applyDoneMsg{rollback: true, err: tc.err})
+			if m.screen != screenMain || cmd != nil || f.detects != 2 {
+				t.Fatalf("screen = %d cmd = %v detects = %d, want the menu and 2", m.screen, cmd != nil, f.detects)
+			}
+			checkResult(t, m, tc.want)
+			if m, cmd = send(t, m, keyP); !m.probing || cmd == nil {
+				t.Fatal("Profiles kept the probe from before the rollback")
+			}
+		})
 	}
 }
 
@@ -632,14 +659,14 @@ func TestRollbackNothing(t *testing.T) {
 // the logo still fits where the README says.
 func TestMainMenuFits(t *testing.T) {
 	m := New((&fakeEnv{roles: []string{"desktop"}, checkout: "/repo"}).env())
-	m.status = "Rollback finished."
+	m.result = &result{ok: true, title: "Rolled back desktop", detail: "Everything the plan listed was undone. The role is now off."}
 	for _, size := range []tea.WindowSizeMsg{{Width: 110, Height: 34}, {Width: 80, Height: 24}, {Width: 80, Height: 12}, {Width: 40, Height: 14}} {
 		m, _ = send(t, m, size)
 		view := ansi.Strip(m.View().Content)
 		if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
 			t.Errorf("view is %dx%d on %dx%d", w, h, size.Width, size.Height)
 		}
-		for _, want := range []string{"Review installation", "Profiles", "Display", "Rollback", "Benchmarks", "Quit", "r rollback", "q quit"} {
+		for _, want := range []string{"Review installation", "Profiles", "Display", "Rollback", "Benchmarks", "Quit", "r rollback", "q quit", "✓ Rolled back desktop"} {
 			if !strings.Contains(unwrapped(view), want) {
 				t.Errorf("%dx%d misses %q:\n%s", size.Width, size.Height, want, view)
 			}

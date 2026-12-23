@@ -1,4 +1,4 @@
-# How the Rollback screen shows each item: its real name and, in a few plain
+# How the TUI (Rollback screen, failed results) shows each item: its real name and, in a few plain
 # words, what it is. Every package, Flatpak, AUR package and script of
 # config/*.toml and config/roles/*.toml, and every file under home/ (as
 # "~/..."), needs a line here, whatever its name on each distro.
