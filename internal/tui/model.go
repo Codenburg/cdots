@@ -14,6 +14,7 @@ import (
 
 	"github.com/Codenburg/cdots/internal/display"
 	"github.com/Codenburg/cdots/internal/plan"
+	"github.com/Codenburg/cdots/internal/rollback"
 )
 
 // System is what the main screen shows in its "Detected system" box.
@@ -59,6 +60,8 @@ type Env struct {
 	Display        func() DisplayInfo                                     // reads the current and suggested display size
 	SaveDisplay    func(name string) error                                // writes display to the host file
 	WriteDisplay   func() (active bool, err error)                        // writes Alacritty's local.toml where alacritty.toml is linked
+	Rollbacks      func() ([]rollback.Plan, error)                        // probes and plans every rollback: everything first, then each recorded role
+	RollbackArgv   func(role string) []string                             // the `cdots rollback` command to run ("" is everything)
 }
 
 type screen int
@@ -68,6 +71,7 @@ const (
 	screenProfiles
 	screenApply
 	screenDisplay
+	screenRollback
 )
 
 // menuItem is one entry of the main menu.
@@ -80,6 +84,7 @@ var menu = []menuItem{
 	{title: "Review installation", desc: "see what is missing, then start installation"},
 	{title: "Profiles", desc: "pick the roles of this machine"},
 	{title: "Display", desc: "terminal font and padding for this screen"},
+	{title: "Rollback", desc: "undo what cdots installed and configured"},
 	{title: "Benchmarks", desc: "measure this machine", disabled: true},
 	{title: "Quit", desc: "leave cdots"},
 }
@@ -88,6 +93,7 @@ const (
 	menuApply = iota
 	menuProfiles
 	menuDisplay
+	menuRollback
 	menuBenchmarks
 	menuQuit
 )
@@ -106,11 +112,19 @@ type (
 		warn      string
 		err       error
 	}
-	applyDoneMsg struct{ err error }
+	rollbackMsg struct {
+		gen   int // the openRollback call it answers
+		plans []rollback.Plan
+		err   error
+	}
+	applyDoneMsg struct {
+		rollback bool // cdots rollback ran, not an installation
+		err      error
+	}
 )
 
 var keys = struct {
-	Up, Down, Enter, Toggle, ShowOK, Back, Quit, Refresh, Apply, Profiles, Display, SaveSkips key.Binding
+	Up, Down, Enter, Toggle, ShowOK, Back, Quit, Refresh, Apply, Profiles, Display, SaveSkips, Rollback, Confirm key.Binding
 }{
 	Up:       key.NewBinding(key.WithKeys("up", "k"), key.WithHelp("↑/k", "up")),
 	Down:     key.NewBinding(key.WithKeys("down", "j"), key.WithHelp("↓/j", "down")),
@@ -125,6 +139,9 @@ var keys = struct {
 	Display:  key.NewBinding(key.WithKeys("d"), key.WithHelp("d", "display")),
 
 	SaveSkips: key.NewBinding(key.WithKeys("s"), key.WithHelp("s", "save skips")),
+
+	Rollback: key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "rollback")),
+	Confirm:  key.NewBinding(key.WithKeys("y"), key.WithHelp("y", "roll back")),
 }
 
 // Model is the TUI state.
@@ -150,11 +167,11 @@ type Model struct {
 	installedWarn string
 	installedErr  error
 	probing       bool
-	installing    bool // ignore queued keys until the Profiles installation returns
+	installing    bool // ignore queued keys until the Profiles installation, or the rollback, returns
 	epoch         int
 
-	loading bool // apply: the plan is being built
-	gen     int  // counts plan requests; an older planMsg is ignored
+	loading bool // apply, rollback: the plan is being built
+	gen     int  // counts plan requests; an older planMsg or rollbackMsg is ignored
 	plan    *plan.Plan
 	warn    string
 	planErr error
@@ -166,6 +183,10 @@ type Model struct {
 
 	display       DisplayInfo // display: what it starts from
 	displayCursor int         // display: index into display.Sizes
+
+	rollbacks   []rollback.Plan // rollback: every scope's plan, none while loading
+	scope       int             // rollback: index into rollbacks
+	rollbackErr error
 }
 
 // New returns the main screen with the detected system, or Profiles when
@@ -226,16 +247,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.view.GotoTop()
 		}
 		return m, nil
+	case rollbackMsg:
+		if msg.gen != m.gen || m.screen != screenRollback {
+			return m, nil // answers an earlier opening, or the screen was left
+		}
+		m.loading = false
+		m.rollbackErr = msg.err
+		if msg.err == nil {
+			m.rollbacks = msg.plans
+			m.scope = min(1, max(len(m.rollbacks)-1, 0)) // the first role, when there is one
+		}
+		m.refreshPlanView()
+		m.view.GotoTop()
+		return m, nil
 	case applyDoneMsg:
 		m.installing = false
 		m.epoch++
 		m.installed, m.installedWarn, m.installedErr, m.probing = nil, "", nil, false
 		m.sys = m.env.Detect()
 		m.screen = screenMain
+		action := "Installation"
+		if msg.rollback {
+			action = "Rollback"
+		}
 		if msg.err != nil {
-			m.status = "Installation failed: " + msg.err.Error()
+			m.status = action + " failed: " + msg.err.Error()
 		} else {
-			m.status = "Installation finished."
+			m.status = action + " finished."
 		}
 		return m, nil
 	case tea.KeyPressMsg:
@@ -254,6 +292,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateApply(msg)
 		case screenDisplay:
 			return m.updateDisplay(msg)
+		case screenRollback:
+			return m.updateRollback(msg)
 		}
 	}
 	return m, nil
@@ -274,6 +314,8 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openProfiles()
 	case key.Matches(msg, keys.Display):
 		return m.openDisplay(), nil
+	case key.Matches(msg, keys.Rollback):
+		return m.openRollback()
 	case key.Matches(msg, keys.Enter):
 		switch m.menu {
 		case menuApply:
@@ -283,6 +325,8 @@ func (m Model) updateMain(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.openProfiles()
 		case menuDisplay:
 			return m.openDisplay(), nil
+		case menuRollback:
+			return m.openRollback()
 		case menuQuit:
 			return m, tea.Quit
 		}
@@ -411,7 +455,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // install suspends the TUI to run argv (cdots apply) in the terminal; the
 // main menu comes back with the result.
 func (m Model) install(argv []string) tea.Cmd {
-	return tea.Exec(newApplyCommand(argv), func(err error) tea.Msg { return applyDoneMsg{err: err} })
+	return tea.Exec(newApplyCommand("installation", argv), func(err error) tea.Msg { return applyDoneMsg{err: err} })
 }
 
 // openDisplay shows the Display screen with the cursor on the current size,
@@ -461,6 +505,70 @@ func (m Model) updateDisplay(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 	return m, nil
+}
+
+// openRollback shows the Rollback screen and starts planning every scope.
+func (m Model) openRollback() (Model, tea.Cmd) {
+	m.screen = screenRollback
+	m.status = ""
+	m.loading = true
+	m.gen++
+	m.rollbacks, m.scope, m.rollbackErr = nil, 0, nil
+	m.refreshPlanView()
+	plansFn, gen := m.env.Rollbacks, m.gen
+	return m, func() tea.Msg {
+		plans, err := plansFn()
+		return rollbackMsg{gen: gen, plans: plans, err: err}
+	}
+}
+
+// canRollBack reports whether the highlighted scope's plan is loaded and has
+// something to undo.
+func (m Model) canRollBack() bool {
+	return len(m.rollbacks) > 0 && !m.rollbacks[m.scope].Empty()
+}
+
+// updateRollback: only y starts a rollback, so a double enter on the menu
+// cannot remove software.
+func (m Model) updateRollback(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, keys.Back):
+		m.screen = screenMain
+		m.status = ""
+	case key.Matches(msg, keys.Quit):
+		return m, tea.Quit
+	case len(m.rollbacks) == 0: // planning, or it failed
+	case key.Matches(msg, keys.Up):
+		m.moveScope(-1)
+	case key.Matches(msg, keys.Down):
+		m.moveScope(+1)
+	case key.Matches(msg, keys.Confirm):
+		if !m.canRollBack() {
+			return m, nil
+		}
+		m.status = ""
+		m.installing = true
+		command := newApplyCommand("rollback", m.env.RollbackArgv(m.rollbacks[m.scope].Role))
+		return m, tea.Exec(command, func(err error) tea.Msg { return applyDoneMsg{rollback: true, err: err} })
+	case key.Matches(msg, keys.Enter):
+		if m.canRollBack() {
+			m.status = "press y to roll back"
+			m.refreshPlanView() // the status line takes one from the plan
+		}
+	default:
+		var cmd tea.Cmd
+		m.view, cmd = m.view.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+// moveScope highlights the scope dir away and shows its plan from the top.
+func (m *Model) moveScope(dir int) {
+	m.scope = max(min(m.scope+dir, len(m.rollbacks)-1), 0)
+	m.status = ""
+	m.refreshPlanView()
+	m.view.GotoTop()
 }
 
 // openApply shows the Review installation screen and starts building the plan.

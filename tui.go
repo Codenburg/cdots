@@ -20,6 +20,7 @@ import (
 	"github.com/Codenburg/cdots/internal/dotfiles"
 	"github.com/Codenburg/cdots/internal/plan"
 	"github.com/Codenburg/cdots/internal/probe"
+	"github.com/Codenburg/cdots/internal/rollback"
 	"github.com/Codenburg/cdots/internal/system"
 	"github.com/Codenburg/cdots/internal/tui"
 )
@@ -99,6 +100,14 @@ func runTUI() error {
 		},
 		WriteDisplay: func() (bool, error) { return writeDisplay(dir) },
 		ApplyArgv:    []string{exe, "apply", "--dir", dir},
+		Rollbacks: func() ([]rollback.Plan, error) {
+			r, err := loadRollbacks(dir)
+			if err != nil {
+				return nil, err
+			}
+			return r.plans()
+		},
+		RollbackArgv: func(role string) []string { return rollbackArgv(exe, dir, role) },
 	})
 }
 

@@ -31,10 +31,12 @@ Usage:
         installation (the plan; Start installation runs cdots apply in the
         normal terminal), Profiles (tick roles; pending changes come first,
         o toggles details for items already in place; Enter saves roles
-        in the host file and runs any pending work, Esc discards) and
+        in the host file and runs any pending work, Esc discards),
         Display (the terminal font size and padding for this screen; enter
         saves it in the host file and writes Alacritty's local.toml right
-        away). A host with no host file yet starts on Profiles.
+        away) and Rollback (what undoing one role or everything removes,
+        restores and keeps; y runs cdots rollback in the normal terminal).
+        A host with no host file yet starts on Profiles.
   cdots info [--dir DIR]
         Show the detected distro, host, profile, roles, repo dir and merged
         lists.

@@ -511,6 +511,9 @@ func inside(dir, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
+// AlwaysStays ends every plan.
+const AlwaysStays = "App data and settings, system upgrades, the cdots checkout and its backups stay."
+
 // Render writes the plan: a header, the Remove, Restore and Keep sections
 // with one aligned "kind  name  reason" line per item, and what always stays.
 func Render(w io.Writer, p Plan) error {
@@ -538,7 +541,7 @@ func Render(w io.Writer, p Plan) error {
 			fmt.Fprintf(&b, "  %-*s  %-*s  %s\n", kindWidth, it.Kind, nameWidth, it.Name, it.Reason)
 		}
 	}
-	b.WriteString("\nApp data and settings, system upgrades, the cdots checkout and its backups stay.\n")
+	b.WriteString("\n" + AlwaysStays + "\n")
 	_, err := io.WriteString(w, b.String())
 	return err
 }

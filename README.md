@@ -113,10 +113,10 @@ for example in a pipe, it prints the usage and exits 1 as before). It is a thin
 layer over the same config, plan and apply code.
 
 Each action takes one confirmation: Display applies right away, Profiles
-and Review installation show the plan once and `enter` runs it. The main
-menu is Review installation (`a`), Profiles (`p`), Display (`d`),
-Benchmarks (soon) and Quit; every screen returns to it with the result
-in its status line.
+and Review installation show the plan once and `enter` runs it; Rollback
+shows the plan and `y` runs it. The main menu is Review installation (`a`),
+Profiles (`p`), Display (`d`), Rollback (`r`), Benchmarks (soon) and Quit;
+every screen returns to it with the result in its status line.
 
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and
@@ -174,6 +174,16 @@ in its status line.
   is not linked yet the menu says "Medium saved. Not active yet." (the next
   installation writes it); when the write fails it says the size was saved
   and why the file was not written. `esc` cancels.
+- **Rollback** (`r`): lists Everything and each role cdots recorded something
+  of, with the cursor on the first role, and shows the highlighted one's plan:
+  what it removes, restores and keeps, each item with its reason
+  (`pgup`/`pgdn` scroll). All are planned once, when the screen opens. `y`
+  confirms (`enter` does not, so a double `enter` cannot remove software):
+  it suspends the TUI and runs `cdots rollback [ROLE] --yes --dir <repo>` in
+  the normal terminal; press Enter afterwards to return to the menu, which
+  shows "Rollback finished." or "Rollback failed: ...". When there is nothing
+  to undo it says so and `y` does nothing. `esc` goes back. See
+  [Rollback](#rollback).
 
 Keys are shown at the bottom of each screen: arrows or `j`/`k` to move,
 `enter` to select, `esc` to go back, `q` to quit. Lists wrap to the terminal
@@ -403,6 +413,7 @@ Undoes what cdots installed and configured, going by the record `apply` keeps
 one role, or everything without `ROLE`. It prints the plan, each item with its
 reason, and asks once; only `y` or `yes` goes on, anything else changes
 nothing and exits 1. `--dry-run` only prints the plan, `--yes` does not ask.
+The [TUI](#tui)'s Rollback screen shows the same plans and runs this command.
 With nothing to undo it says so and exits 0. Like apply, it refuses to run as
 root and calls `sudo` itself.
 

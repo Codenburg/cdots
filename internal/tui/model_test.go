@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Codenburg/cdots/internal/plan"
+	"github.com/Codenburg/cdots/internal/rollback"
 )
 
 // fakeEnv records the calls the model makes to the rest of cdots.
@@ -41,6 +42,9 @@ type fakeEnv struct {
 	writes     int   // WriteDisplay calls
 	inactive   bool  // WriteDisplay finds alacritty.toml not linked
 	writeErr   error // WriteDisplay fails
+	rollbacks  []rollback.Plan
+	rollbkErr  error // Rollbacks fails
+	rollbkRuns int   // Rollbacks calls
 }
 
 func (f *fakeEnv) env() Env {
@@ -99,6 +103,11 @@ func (f *fakeEnv) env() Env {
 			return !f.inactive, f.writeErr
 		},
 		ApplyArgv: []string{"true"},
+		Rollbacks: func() ([]rollback.Plan, error) {
+			f.rollbkRuns++
+			return f.rollbacks, f.rollbkErr
+		},
+		RollbackArgv: func(role string) []string { return []string{"cdots", "rollback", role} },
 	}
 }
 
@@ -208,7 +217,7 @@ func TestMainMenu(t *testing.T) {
 	for _, it := range menu {
 		titles = append(titles, it.title)
 	}
-	if want := []string{"Review installation", "Profiles", "Display", "Benchmarks", "Quit"}; !reflect.DeepEqual(titles, want) {
+	if want := []string{"Review installation", "Profiles", "Display", "Rollback", "Benchmarks", "Quit"}; !reflect.DeepEqual(titles, want) {
 		t.Fatalf("menu = %v, want %v", titles, want)
 	}
 	m, _ = send(t, m, keyUp)
@@ -228,6 +237,11 @@ func TestMainMenu(t *testing.T) {
 		t.Fatalf("enter on Display: screen = %d cmd = %v, want display and nil", dm.screen, cmd != nil)
 	}
 	m, _ = send(t, m, keyDown)
+	rm, cmd := send(t, m, keyEnter)
+	if rm.screen != screenRollback || !rm.loading || cmd == nil {
+		t.Fatalf("enter on Rollback: screen = %d loading = %v cmd nil = %v, want rollback planning", rm.screen, rm.loading, cmd == nil)
+	}
+	m, _ = send(t, m, keyDown)
 	if m.menu != menuQuit {
 		t.Fatalf("down past disabled: cursor = %d, want %d", m.menu, menuQuit)
 	}
@@ -240,9 +254,10 @@ func TestMainMenu(t *testing.T) {
 		t.Fatal("enter on Quit did not return tea.Quit")
 	}
 	m, _ = send(t, m, keyUp)
-	if m.menu != menuDisplay {
-		t.Fatalf("up past disabled: cursor = %d, want %d", m.menu, menuDisplay)
+	if m.menu != menuRollback {
+		t.Fatalf("up past disabled: cursor = %d, want %d", m.menu, menuRollback)
 	}
+	m, _ = send(t, m, keyUp)
 	m, _ = send(t, m, keyUp)
 	if m.menu != menuProfiles {
 		t.Fatalf("up: cursor = %d, want %d", m.menu, menuProfiles)

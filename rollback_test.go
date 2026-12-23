@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -184,6 +185,45 @@ func TestRollbacks_Plan(t *testing.T) {
 	}
 	if _, err := r.plan("nope"); errText(err) != `unknown role "nope" (roles: desktop, develop)` {
 		t.Errorf("plan(nope) = %v", err)
+	}
+}
+
+// The TUI gets everything first, then the roles with something recorded; a
+// scope that cannot be planned is an error.
+func TestRollbacks_Plans(t *testing.T) {
+	r, root := rollbackBox(t)
+	before := tree(t, root)
+	plans, err := r.plans()
+	var roles []string
+	for _, p := range plans {
+		roles = append(roles, p.Role)
+	}
+	if err != nil || !reflect.DeepEqual(roles, []string{"", "desktop"}) || plans[0].Empty() || plans[1].Empty() {
+		t.Errorf("plans() = %+v, %v; want everything and desktop", plans, err)
+	}
+	if after := tree(t, root); !reflect.DeepEqual(after, before) {
+		t.Errorf("files changed:\n%v\nwas\n%v", after, before)
+	}
+	r.layerErr = map[string]error{"base": errors.New("home/base: permission denied")}
+	if plans, err := r.plans(); errText(err) != "home/base: permission denied" || plans != nil {
+		t.Errorf("plans() = %+v, %v; want the error", plans, err)
+	}
+}
+
+// The TUI's command is what the CLI reads as the confirmed scope.
+func TestRollbackArgv(t *testing.T) {
+	for role, want := range map[string][]string{
+		"develop": {"/bin/cdots", "rollback", "develop", "--yes", "--dir", "/repo"},
+		"":        {"/bin/cdots", "rollback", "--yes", "--dir", "/repo"},
+	} {
+		got := rollbackArgv("/bin/cdots", "/repo", role)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("rollbackArgv(%q) = %q, want %q", role, got, want)
+			continue
+		}
+		if o, err := parseRollback(got[2:]); err != nil || o != (rollbackOptions{role: role, dir: "/repo", yes: true}) {
+			t.Errorf("parseRollback(%q) = %+v, %v", got[2:], o, err)
+		}
 	}
 }
 

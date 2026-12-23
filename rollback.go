@@ -249,6 +249,30 @@ func (r *rollbacks) recorded() []string {
 	})
 }
 
+// plans returns the plan of everything, then of each recorded role, for the
+// TUI.
+func (r *rollbacks) plans() ([]rollback.Plan, error) {
+	var plans []rollback.Plan
+	for _, role := range append([]string{""}, r.recorded()...) {
+		p, err := r.plan(role)
+		if err != nil {
+			return nil, err
+		}
+		plans = append(plans, p)
+	}
+	return plans, nil
+}
+
+// rollbackArgv is the command the TUI runs once role, or everything when it
+// is empty, was confirmed there.
+func rollbackArgv(exe, dir, role string) []string {
+	argv := []string{exe, "rollback"}
+	if role != "" {
+		argv = append(argv, role)
+	}
+	return append(argv, "--yes", "--dir", dir)
+}
+
 // run prints the plan, asks once and rolls back.
 func (r *rollbacks) run(o rollbackOptions, stdin io.Reader, stdout, stderr io.Writer) error {
 	p, err := r.plan(o.role)

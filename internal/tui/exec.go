@@ -10,10 +10,11 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// applyCommand runs `cdots apply` in the normal terminal while the TUI is
+// applyCommand runs `cdots apply` or `cdots rollback` in the normal terminal while the TUI is
 // suspended, so sudo, pacman and paru can prompt, then waits for Enter so the
 // output can be read before the TUI's main menu comes back.
 type applyCommand struct {
+	action string // "installation" or "rollback", for the prompt
 	argv   []string
 	stdin  io.Reader
 	stdout io.Writer
@@ -22,8 +23,8 @@ type applyCommand struct {
 
 var _ tea.ExecCommand = (*applyCommand)(nil)
 
-func newApplyCommand(argv []string) *applyCommand {
-	return &applyCommand{argv: argv, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
+func newApplyCommand(action string, argv []string) *applyCommand {
+	return &applyCommand{action: action, argv: argv, stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr}
 }
 
 func (c *applyCommand) SetStdin(r io.Reader)  { c.stdin = r }
@@ -36,9 +37,9 @@ func (c *applyCommand) Run() error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.stdin, c.stdout, c.stderr
 	err := cmd.Run()
 	if err != nil {
-		fmt.Fprintf(c.stdout, "\ncdots: installation failed (%v). Press Enter to return to the menu.", err)
+		fmt.Fprintf(c.stdout, "\ncdots: %s failed (%v). Press Enter to return to the menu.", c.action, err)
 	} else {
-		fmt.Fprint(c.stdout, "\ncdots: installation finished. Press Enter to return to the menu.")
+		fmt.Fprintf(c.stdout, "\ncdots: %s finished. Press Enter to return to the menu.", c.action)
 	}
 	_, _ = bufio.NewReader(c.stdin).ReadString('\n')
 	return err
