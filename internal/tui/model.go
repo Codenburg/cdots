@@ -467,9 +467,10 @@ func (m *Model) replan() {
 	m.refreshPlanView()
 }
 
-// rolesNotSaved shows why the roles were not saved, still on Profiles.
-func (m *Model) rolesNotSaved(err error) {
-	m.result = &result{title: "Roles not saved", detail: nothingChanged + " Error: " + err.Error()}
+// notSaved shows why what (Roles, Skips) were not saved, still on the screen.
+func (m *Model) notSaved(what string, err error) {
+	m.status = ""
+	m.result = &result{title: what + " not saved", detail: nothingChanged + " Error: " + err.Error()}
 	m.refreshPlanView() // the result takes lines from the plan
 }
 
@@ -491,7 +492,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshPlanView()
 	case key.Matches(msg, keys.Enter):
 		if m.previewErr != nil {
-			m.rolesNotSaved(m.previewErr)
+			m.notSaved("Roles", m.previewErr)
 			return m, nil
 		}
 		if m.plan == nil {
@@ -499,7 +500,7 @@ func (m Model) updateProfiles(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		roles := m.chosen()
 		if err := m.env.Save(roles); err != nil {
-			m.rolesNotSaved(err)
+			m.notSaved("Roles", err)
 			return m, nil
 		}
 		m.sys = m.env.Detect()
@@ -695,7 +696,8 @@ func (m Model) updateApply(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if err := m.env.SaveSkips(names); err != nil {
-			m.status = "save failed: " + err.Error()
+			m.notSaved("Skips", err)
+			m.showCursor()
 			return m, nil
 		}
 		m.sys = m.env.Detect()
@@ -711,6 +713,7 @@ func (m Model) updateApply(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.skips[name] = true
 		}
+		m.result = nil // it was about the skips before
 		m.refreshPlanView()
 	case len(m.skippable()) > 0 && (key.Matches(msg, keys.Up) || key.Matches(msg, keys.Down)):
 		dir := 1

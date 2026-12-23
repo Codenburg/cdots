@@ -131,8 +131,8 @@ and what it means:
 It stays until another screen opens. A failed installation or rollback names
 what failed, e.g. "Could not install: balenaEtcher, Zed.", with "and N more"
 when they do not all fit (the terminal output lists each step). When saving
-fails on Display or Profiles, the red box shows on that screen, above the keys,
-and nothing was changed.
+fails on Display, Profiles or Review installation (`s`), the red box shows on
+that screen, above the keys, and nothing was changed.
 
 - **Main screen**: version (`dev (branch @ commit)` from the checkout), the
   detected system (distro and its base, package managers, kernel, host and

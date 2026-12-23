@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/Codenburg/cdots/internal/plan"
@@ -81,7 +82,8 @@ func TestApplySkipToggle(t *testing.T) {
 	}
 }
 
-// S1: s saves the skips to the host file and re-plans; with none it saves nothing.
+// S1: s saves the skips to the host file and re-plans; with none it saves
+// nothing. A failed save shows in the red box until the skips change.
 func TestApplySaveSkips(t *testing.T) {
 	f := skipEnv()
 	m := loadedApply(t, f)
@@ -104,10 +106,25 @@ func TestApplySaveSkips(t *testing.T) {
 	f = skipEnv()
 	f.skipErr = errors.New("read-only")
 	m = loadedApply(t, f)
+	m, _ = send(t, m, keyS) // the hint it leaves must not hide the error
 	m, _ = send(t, m, keySpace)
 	m, cmd = send(t, m, keyS)
-	if cmd != nil || m.status != "save failed: read-only" || m.loading {
-		t.Fatalf("save error: cmd nil = %v status = %q loading = %v", cmd == nil, m.status, m.loading)
+	want := &result{title: "Skips not saved", detail: "Nothing was changed. Error: read-only"}
+	if cmd != nil || m.screen != screenApply || !reflect.DeepEqual(m.result, want) || m.loading {
+		t.Fatalf("save error: cmd nil = %v screen = %d result = %+v loading = %v", cmd == nil, m.screen, m.result, m.loading)
+	}
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 40, Height: 14}} {
+		m, _ = send(t, m, size)
+		view := ansi.Strip(m.View().Content)
+		if !strings.Contains(view, "✗ Skips not saved") || !strings.Contains(view, "Nothing was changed. Error:") {
+			t.Errorf("%dx%d misses the error:\n%s", size.Width, size.Height, view)
+		}
+		if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
+			t.Errorf("view is %dx%d on %dx%d", w, h, size.Width, size.Height)
+		}
+	}
+	if m, _ = send(t, m, keySpace); m.result != nil {
+		t.Errorf("result after changing the skips = %+v, want none", m.result)
 	}
 }
 
