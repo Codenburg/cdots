@@ -438,8 +438,9 @@ config lists any more is only undone with everything.
   not install them again. If the host file would not load without them (for
   example a `skip` entry that then matches nothing), it is left as it is.
 
-**Restores** the originals of the dotfiles and `local.toml` from the backup
-dir, and the login shell a script replaced.
+**Restores** the originals of the dotfiles and `local.toml`, and the login
+shell a script replaced. The originals are copied: the backup dir keeps them
+for good.
 
 **Keeps**, saying why:
 

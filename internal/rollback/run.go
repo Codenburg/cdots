@@ -125,7 +125,7 @@ func (p Plan) removal(kind string, names []string) apply.Step {
 
 var errChanged = errors.New("changed since the plan, left untouched")
 
-// undoTarget puts e's original back, or removes what cdots made when nothing
+// undoTarget copies e's original back, or removes what cdots made when nothing
 // was there, only while the target is as planned.
 func (p Plan) undoTarget(e record.Entry, w io.Writer) error {
 	path := p.facts.targetPath(e)
@@ -140,7 +140,46 @@ func (p Plan) undoTarget(e record.Entry, w io.Writer) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create parent dir: %w", err)
 	}
-	return os.Rename(p.facts.original(e), path)
+	return copyBack(p.facts.original(e), path)
+}
+
+// copyBack replaces what is at path with a copy of original, a file or a
+// symlink, with its mode and date. The original stays where it is.
+func copyBack(original, path string) error {
+	info, err := os.Lstat(original)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	tmp := filepath.Join(dir, "copy")
+	switch {
+	case info.Mode().IsRegular():
+		data, err := os.ReadFile(original)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			return err
+		}
+		if err := errors.Join(os.Chmod(tmp, info.Mode().Perm()), os.Chtimes(tmp, info.ModTime(), info.ModTime())); err != nil {
+			return err
+		}
+	case info.Mode()&fs.ModeSymlink != 0:
+		dest, err := os.Readlink(original)
+		if err != nil {
+			return err
+		}
+		if err := os.Symlink(dest, tmp); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("%s is neither a file nor a symlink; copy it back by hand", original)
+	}
+	return os.Rename(tmp, path)
 }
 
 // removePaths removes what a script created under $HOME, unless one of the

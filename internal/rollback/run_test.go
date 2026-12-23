@@ -2,6 +2,7 @@ package rollback_test
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Codenburg/cdots/internal/apply"
 	"github.com/Codenburg/cdots/internal/config"
@@ -274,6 +276,54 @@ func TestRun_Shell(t *testing.T) {
 			equal(t, "commands", m.lines("fake/log"), tt.commands)
 			equal(t, "entries", m.saved(), tt.entries)
 		})
+	}
+}
+
+// S10: an original is copied back as it was and stays in the backup dir too.
+func TestRun_KeepsTheOriginals(t *testing.T) {
+	m := newMachine(t, "cachyos")
+	from := "state/cdots/backup/" + backup + "/"
+	m.write(from+".script", "original")
+	m.symlink("dotfiles/vimrc", from+".vimrc")
+	old := time.Date(2026, 12, 3, 10, 24, 0, 0, time.UTC)
+	if err := errors.Join(os.Chmod(filepath.Join(m.dir, from, ".script"), 0o700), os.Chtimes(filepath.Join(m.dir, from, ".script"), old, old)); err != nil {
+		t.Fatal(err)
+	}
+	var entries []record.Entry
+	for _, name := range []string{".script", ".vimrc"} {
+		m.write("repo/home/base/"+name, "cdots")
+		m.symlink(m.dir+"/repo/home/base/"+name, "home/"+name)
+		entries = append(entries, record.Entry{Kind: record.KindLink, Name: "~/" + name, Backup: backup})
+	}
+	failed, stderr := m.run(m.plan(rollback.Scope{}, entries...))
+	if len(failed) > 0 {
+		t.Fatalf("failed = %q: %s", failed, stderr)
+	}
+	for _, dir := range []string{"home/", from} {
+		if got := m.read(dir + ".script"); got != "original" {
+			t.Errorf("%s.script = %q", dir, got)
+		}
+		info, err := os.Lstat(filepath.Join(m.dir, dir, ".script"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode() != 0o700 || !info.ModTime().Equal(old) {
+			t.Errorf("%s.script: %v %v, want its mode and date", dir, info.Mode(), info.ModTime())
+		}
+		if dest, err := os.Readlink(filepath.Join(m.dir, dir, ".vimrc")); dest != "dotfiles/vimrc" {
+			t.Errorf("%s.vimrc -> %q (%v)", dir, dest, err)
+		}
+	}
+	// Two files, not one with two names: editing one must not change the other.
+	if err := os.WriteFile(filepath.Join(m.dir, "home/.script"), []byte("edited"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.read(from + ".script"); got != "original" {
+		t.Errorf("the safe copy changed to %q", got)
+	}
+	left, err := filepath.Glob(filepath.Join(m.dir, "home", ".*-*"))
+	if err != nil || len(left) > 0 {
+		t.Errorf("temp files left: %q (%v)", left, err)
 	}
 }
 
